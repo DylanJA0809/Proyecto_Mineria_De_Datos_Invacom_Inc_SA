@@ -28,6 +28,7 @@ execute:
 # Paquetes que se usan en todo el documento.
 # Cada integrante agrega aquí los que necesite su sección.
 library(knitr)
+num <- function(x) format(x, decimal.mark = ",", big.mark = " ")
 ```
 
 # Fase I: Comprensión y preparación de los datos
@@ -279,28 +280,112 @@ Todos los valores están entre 1 y `r num(max(tabla_vif$VIF))`, muy por debajo d
 se suele usar. Por eso no hace falta eliminar ninguna variable antes de entrenar los modelos.
 
 
-## Codificación, escalado y partición estratificada (Dylan)
+## Codificación, partición y escalado (Dylan)
 
 ```{r}
-#| label: codificacion
+#| label: script-codificacion
+#| include: false
 
-# Conversión de tipos y variables dummy
-
+source("scripts/codificacion_particion.R")
 ```
+
+Esta parte deja los datos listos para los dos modelos. El orden importa: primero se hacen los
+cambios que no dependen de los demás pedidos, después se parte en entrenamiento y prueba, y solo
+al final se calcula todo lo que "aprende" de los datos (medianas, categorías frecuentes, media y
+desviación), usando únicamente el entrenamiento. Así ningún pedido de prueba influye en el modelo
+y se evita la fuga de datos.
+
+### Codificación
+
+Se parte de los datos originales, sin ningún nulo rellenado, y se hacen estos cambios:
+
+- **Columnas que salen:** `ORDER_ID` (es un identificador), `PUNTAJE_RESENA` (de ahí sale el
+  target, dejarla sería darle la respuesta al modelo) y `ESTADO_PEDIDO` (coincide con `ENTREGADO`
+  en el 99,99 % de los pedidos y tiene estados con 2 y 6 pedidos que desestabilizan el modelo).
+- **Binarias:** `FIN_DE_SEMANA` y `A_TIEMPO` pasan de S/N a 1/0. Se agrega `ENTREGADO`
+  (1 si tiene fecha de entrega), como se decidió en la parte de nulos.
+- **Factores:** `MES` y `DIA_SEMANA` son categorías, no cantidades (diciembre no es "más" que
+  enero). La hora de compra se agrupa en cuatro franjas: madrugada (0 a 5), mañana (6 a 11),
+  tarde (12 a 17) y noche (18 a 23).
+- **Target:** `resena_negativa` queda como factor, con 1 como la clase que queremos detectar.
+
+No hace falta crear las variables dummy a mano: `glm()` crea una columna 0/1 por cada nivel de un
+factor (menos el de referencia), y Random Forest usa los factores directamente.
+
+### Partición estratificada
+
+Se separa el 80 % para entrenamiento y el 20 % para prueba con `createDataPartition` de `caret`,
+que toma el 80 % de cada clase por separado. La semilla (`set.seed(123)`) hace que la partición
+salga igual cada vez que se corre.
 
 ```{r}
-#| label: escalado
+#| label: tabla-particion
 
-# Escalado de las variables numéricas
-
+kable(tabla_particion, row.names = FALSE, format.args = list(decimal.mark = ",", big.mark = " "),
+      col.names = c("Conjunto", "Pedidos", "Reseñas negativas", "% negativas"))
 ```
+
+Los dos conjuntos quedan con la misma proporción de reseñas negativas. Sin estratificar, el
+desbalance (una de cada siete) podría quedar distinto en el test y las métricas no serían
+comparables.
+
+### Nulos: medianas del entrenamiento
+
+Los nulos se rellenan después de partir, con medianas calculadas solo con el entrenamiento, y esos
+mismos valores se usan en los dos conjuntos.
 
 ```{r}
-#| label: particion
+#| label: tabla-imputacion
 
-# Partición entrenamiento/prueba estratificada por resena_negativa
-
+kable(tabla_imputacion, row.names = FALSE,
+      col.names = c("Variable", "Valor (del entrenamiento)", "Rellenados en entrenamiento",
+                    "Rellenados en prueba"))
 ```
+
+En el peso se usa la mediana de la categoría del producto en el entrenamiento. Si una categoría no
+tiene peso en el entrenamiento, se usa la mediana general del entrenamiento.
+
+### Categorías poco frecuentes
+
+`CATEGORIA` tiene 74 valores, y `randomForest` acepta como máximo 53 niveles por factor. Además,
+una categoría con muy pocos pedidos da coeficientes inestables en la logística. Los valores que
+tienen menos del 1 % de los pedidos del entrenamiento se agrupan en "otras". La lista sale solo del
+entrenamiento: si en la prueba aparece un valor que no está en esa lista, también pasa a "otras".
+
+```{r}
+#| label: tabla-categorias
+
+kable(tabla_categorias, row.names = FALSE, format.args = list(decimal.mark = ","),
+      col.names = c("Variable", "Valores originales", "Niveles finales",
+                    "% del entrenamiento en «otras»"))
+```
+
+### Escalado
+
+El escalado es solo para la regresión logística. Random Forest no lo necesita, porque separa los
+datos por rangos y no le importa la escala.
+
+1. A precio, flete y peso se les aplica `log10(x + 1)`, la misma transformación con la que se
+   analizaron los outliers, porque están muy sesgados.
+2. Las variables numéricas se estandarizan (media 0, desviación 1) con la media y la desviación
+   del entrenamiento. Así un coeficiente de la logística se puede comparar con otro.
+
+Las binarias y los factores no se escalan.
+
+```{r}
+#| label: tabla-escalado
+
+kable(tabla_escalado, row.names = FALSE, format.args = list(decimal.mark = ","),
+      col.names = c("Variable", "Transformación", "Media (entrenamiento)",
+                    "Desviación (entrenamiento)"))
+```
+
+Quedan cuatro conjuntos listos para la Fase II:
+
+| Objeto | Para qué modelo | Contenido |
+|---|---|---|
+| `entrenamiento` / `prueba` | Random Forest | Factores y números en su escala original |
+| `entrenamiento_log` / `prueba_log` | Regresión logística | Factores, log10 y numéricas estandarizadas |
 
 ## Justificación del target (Josué)
 
