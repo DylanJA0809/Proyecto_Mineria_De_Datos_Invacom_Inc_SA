@@ -188,13 +188,21 @@ no aplica, ya que el pedido nunca llegó. Por eso usamos el **método del indica
 
 - Creamos la columna `ENTREGADO` (1 si tiene fecha de entrega, 0 si no), que le dice al modelo
   cuáles son estos pedidos.
-- Llenamos `DIAS_ENTREGA` y `DIAS_ATRASO` con la mediana de los entregados (`r num(mediana_entrega)` y
-  `r num(mediana_atraso)` días). Es solo un valor neutro para que el modelo pueda usar la fila; quien
-  marca la diferencia es `ENTREGADO`.
 - Pusimos `A_TIEMPO` en "N", porque un pedido que no llegó tampoco llegó a tiempo.
 
-Los 22 nulos de `PESO_TOTAL_G` se llenaron con la mediana del peso de su categoría, porque el peso
-depende mucho del tipo de producto. Son tan pocos (0,02 %) que no cambian el resultado.
+Estos dos cambios se pueden hacer aquí, antes de partir los datos, porque cada pedido se marca solo,
+sin usar información de los demás.
+
+Lo que **no** hacemos aquí es rellenar los días y el peso. Para que el modelo pueda usar esas filas,
+`DIAS_ENTREGA` y `DIAS_ATRASO` se rellenan con la mediana, que es solo un valor neutro (quien marca
+la diferencia es `ENTREGADO`), y los 22 nulos de `PESO_TOTAL_G` con la mediana del peso de su
+categoría, porque el peso depende mucho del tipo de producto. Pero una mediana es una estadística de
+los datos: si la calculáramos con todos los pedidos antes de partir, los pedidos de prueba
+influirían en el entrenamiento (fuga de datos). Por eso ese relleno se hace en la sección de
+codificación y partición, después de separar los conjuntos y con las medianas del entrenamiento.
+
+En esta sección, el análisis de outliers y la correlación usan solo los pedidos entregados, que ya
+tienen los días completos, y omiten los 22 pedidos sin peso donde hace falta.
 
 ### Outliers
 
@@ -268,7 +276,9 @@ Entre las predictoras, las correlaciones más altas son precio con peso
 (`r num(matriz_cor["FLETE_TOTAL", "PESO_TOTAL_G"])`) y precio con flete
 (`r num(matriz_cor["PRECIO_TOTAL", "FLETE_TOTAL"])`), lo que tiene sentido: un pedido más grande cuesta
 más y paga más envío. Para confirmar que no hay multicolinealidad calculamos el VIF, que mide qué
-tanto se puede explicar cada variable con todas las demás juntas:
+tanto se puede explicar cada variable con todas las demás juntas. El VIF necesita datos completos,
+así que lo calculamos sobre una copia rellenada con medianas solo para este diagnóstico. Esa copia
+no se usa para entrenar, así que no hay fuga:
 
 ```{r}
 #| label: tabla-vif
@@ -423,14 +433,108 @@ entrenamiento y prueba se hace estratificada para conservar la proporción.
 
 # Fase II: Modelado
 
-## Regresión logística (Katherine)
+## Regresión logística regularizada (Katherine)
 
 ```{r}
-#| label: modelo-logistica
+#| label: script-logistica
+#| include: false
 
-# glm(resena_negativa ~ ..., family = binomial, data = entrenamiento)
-
+source("scripts/regresion_logistica.R")
 ```
+
+Este modelo usa los conjuntos `entrenamiento_log` y `prueba_log` que dejó la sección anterior:
+categorías agrupadas, logaritmo en precio, flete y peso, y numéricas estandarizadas con la media y
+la desviación del entrenamiento. Se usa una regresión logística porque es un modelo **interpretable**:
+cada variable tiene un coeficiente que dice si sube o baja el riesgo de reseña negativa, y cuánto.
+
+### Pesos por clase
+
+Solo el 14,2 % de los pedidos tiene reseña negativa. Sin ajuste, el modelo aprende que decir
+siempre "no negativa" le da buen resultado. Para evitarlo, cada pedido recibe un peso según su
+clase, calculado con el entrenamiento: total de pedidos / (2 × pedidos de la clase). Así las dos
+clases pesan lo mismo en total.
+
+```{r}
+#| label: tabla-pesos
+
+kable(tabla_pesos, row.names = FALSE, format.args = list(decimal.mark = ",", big.mark = " "))
+```
+
+Un error en un pedido negativo cuenta `r num(round(peso_neg / peso_noneg, 1))` veces más que uno en
+un pedido no negativo.
+
+### Regularización y ajuste de hiperparámetros
+
+Usamos `glmnet`, que es una regresión logística con **regularización**: le pone un freno a los
+coeficientes para que el modelo no se ajuste de más al entrenamiento. Tiene dos hiperparámetros:
+
+- **alpha**, el tipo de freno. Con 0 (Ridge) todos los coeficientes se encogen; con 1 (Lasso) los
+  menos útiles pueden quedar en cero, o sea, el modelo elimina variables; los valores intermedios
+  mezclan los dos.
+- **lambda**, la fuerza del freno. Mientras más grande, más pequeños quedan los coeficientes.
+
+Con `caret` probamos 5 valores de alpha y 20 de lambda (100 combinaciones), cada una con validación
+cruzada de 5 partes sobre el entrenamiento. Elegimos la combinación con mejor AUC, que no depende
+del umbral y funciona bien con clases desbalanceadas. El conjunto de prueba no se usa en este paso.
+
+```{r}
+#| label: tuning-logistica
+#| fig-width: 8
+#| fig-height: 4.5
+
+g_tuning_logistica
+```
+
+La mejor combinación fue **alpha = `r num(mejor_logistica$alpha)`** y
+**lambda = `r num(signif(mejor_logistica$lambda, 2))`**, con un AUC de
+`r num(round(auc_cv_logistica, 3))` en la validación cruzada. Con alpha = 1 es un Lasso, así que el
+modelo dejó en cero `r n_coef_cero` de los `r n_coef_total` coeficientes: esas variables no
+aportaban. El gráfico muestra que, con lambdas pequeños, todos los alpha dan casi el mismo AUC, y
+que con lambdas grandes el freno es demasiado y el modelo empeora.
+
+### Interpretación de los coeficientes
+
+```{r}
+#| label: coeficientes-logistica
+#| fig-width: 10
+#| fig-height: 6
+
+g_coeficientes
+```
+
+El gráfico muestra el **odds ratio** de cada variable: cuántas veces se multiplican las
+probabilidades de una reseña negativa. Más de 1 (rojo) sube el riesgo y menos de 1 (azul) lo baja.
+Por ejemplo, ×0,5 es la mitad del riesgo y ×1,5 es un 50 % más. En las numéricas, "+1 desv." es el
+efecto de subir una desviación estándar. En las categorías, la comparación es contra la categoría
+de referencia: categoría "auto", estado del cliente "BA", estado del vendedor "MG", mes 1, día 1 y
+franja "Madrugada".
+
+```{r}
+#| label: tabla-coeficientes
+
+kable(head(tabla_coeficientes[, c("Descripcion", "Coeficiente", "Odds_ratio")], 10),
+      row.names = FALSE, format.args = list(decimal.mark = ","),
+      col.names = c("Variable", "Coeficiente", "Odds ratio"))
+```
+
+Lo más importante es la entrega, igual que en el análisis de correlación:
+
+- **Llegar a tiempo** es lo que más protege: multiplica las probabilidades de una reseña negativa
+  por `r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "A_TIEMPO"])`, o sea,
+  las baja en un `r num(round((1 - tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "A_TIEMPO"]) * 100))` %.
+- **Que el pedido se entregue** también: las multiplica por
+  `r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "ENTREGADO"])`.
+- **Cada desviación estándar más de días de entrega** las multiplica por
+  `r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "DIAS_ENTREGA"])`.
+- **Los pedidos con más productos o más vendedores** tienen más riesgo, probablemente porque
+  llegan en varios paquetes y es más fácil que algo falle.
+
+`DIAS_ATRASO` quedó en cero. No es que el atraso no importe: el Lasso lo eliminó porque esa
+información ya la tienen `A_TIEMPO` y `DIAS_ENTREGA`, y con eso le basta.
+
+Las probabilidades del modelo sobre el conjunto de prueba quedan en `prob_logistica_prueba`. La
+matriz de confusión, la curva ROC y la comparación con Random Forest se hacen en la evaluación.
+
 
 ## Random Forest (Josué)
 

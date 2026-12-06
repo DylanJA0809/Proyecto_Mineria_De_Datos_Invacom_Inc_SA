@@ -1,8 +1,12 @@
 # =============================================================================
 # Nulos, outliers y correlación (Katherine)
 # Necesita: pedidos (script de extracción)
-# Crea: pedidos (limpio, con la columna ENTREGADO), tabla_nulos, tabla_outliers,
-#       matriz_cor, tabla_vif, g_boxplots, g_correlacion
+# Crea: pedidos (con ENTREGADO y A_TIEMPO completo; los días y el peso quedan con
+#       sus NA), tabla_nulos, tabla_outliers, matriz_cor, tabla_vif, g_boxplots,
+#       g_correlacion
+# Importante: aquí NO se rellena con medianas. Ese relleno usa estadísticas de los
+# datos y se hace en el script de Dylan, después de partir, con las medianas del
+# entrenamiento. Hacerlo aquí, antes de la partición, sería fuga de datos.
 # Guarda: figuras/boxplots_outliers.png, figuras/mapa_calor_correlacion.png
 # =============================================================================
 
@@ -53,26 +57,19 @@ round(c(no_entregados = tasa_neg_no_entregados, entregados = tasa_neg_entregados
 #    así que borrarlos le quitaría al modelo un grupo clave.
 #    Para ellos los días de entrega no "faltan": no aplican, porque el pedido nunca
 #    llegó. Por eso se usa el método del indicador: la columna ENTREGADO marca el
-#    caso, y los días se llenan con la mediana de los entregados solo como valor
-#    neutro para que el modelo pueda usar la fila. No se interpreta como un dato real.
+#    caso. Esto no usa estadísticas de los datos (cada fila se marca sola), así que
+#    no genera fuga y se puede hacer antes de partir.
 pedidos$ENTREGADO <- ifelse(no_entregado, 0, 1)
 
-mediana_entrega <- median(pedidos$DIAS_ENTREGA, na.rm = TRUE)
-mediana_atraso  <- median(pedidos$DIAS_ATRASO,  na.rm = TRUE)
-pedidos$DIAS_ENTREGA[no_entregado] <- mediana_entrega
-pedidos$DIAS_ATRASO[no_entregado]  <- mediana_atraso
-
-# Un pedido que no llegó tampoco llegó a tiempo
+# Un pedido que no llegó tampoco llegó a tiempo (tampoco usa estadísticas)
 pedidos$A_TIEMPO[is.na(pedidos$A_TIEMPO)] <- "N"
 
-# b) PESO_TOTAL_G: 22 nulos. Se imputa con la mediana del peso de su categoría,
-#    porque el peso depende mucho del tipo de producto.
-mediana_peso_cat <- tapply(pedidos$PESO_TOTAL_G, pedidos$CATEGORIA, median, na.rm = TRUE)
-sin_peso <- is.na(pedidos$PESO_TOTAL_G)
-pedidos$PESO_TOTAL_G[sin_peso] <- mediana_peso_cat[pedidos$CATEGORIA[sin_peso]]
+# b) DIAS_ENTREGA, DIAS_ATRASO y PESO_TOTAL_G se dejan con sus NA. El relleno con
+#    medianas (días: mediana del entrenamiento; peso: mediana de su categoría en el
+#    entrenamiento) se hace en el script de Dylan, después de la partición.
 
-# Comprobación: ya no deben quedar nulos
-sum(is.na(pedidos))
+# Nulos que quedan para la sección de Dylan
+colSums(is.na(pedidos))[colSums(is.na(pedidos)) > 0]
 
 
 # -----------------------------------------------------------------------------
@@ -97,13 +94,14 @@ tabla_outliers <- do.call(rbind, lapply(vars_outlier, function(v) {
   usa_log <- v %in% vars_log
   x <- entregados[[v]]
   if (usa_log) x <- log10(x + 1)
-  q1 <- quantile(x, 0.25)
-  q3 <- quantile(x, 0.75)
+  q1 <- quantile(x, 0.25, na.rm = TRUE)
+  q3 <- quantile(x, 0.75, na.rm = TRUE)
   iqr <- q3 - q1
   lim_inf <- q1 - 1.5 * iqr
   lim_sup <- q3 + 1.5 * iqr
-  out_inf <- x < lim_inf
-  out_sup <- x > lim_sup
+  # Los 22 pedidos sin peso no cuentan como outlier en PESO_TOTAL_G
+  out_inf <- !is.na(x) & x < lim_inf
+  out_sup <- !is.na(x) & x > lim_sup
   if (usa_log) {
     lim_inf <- 10^lim_inf - 1
     lim_sup <- 10^lim_sup - 1
@@ -115,7 +113,7 @@ tabla_outliers <- do.call(rbind, lapply(vars_outlier, function(v) {
     Lim_sup    = round(lim_sup, 1),
     Out_inf    = sum(out_inf),
     Out_sup    = sum(out_sup),
-    Porcentaje = round(mean(out_inf | out_sup) * 100, 1),
+    Porcentaje = round(sum(out_inf | out_sup) / sum(!is.na(x)) * 100, 1),
     # Tasa de reseñas negativas en los outliers altos (pedidos más caros,
     # más pesados, que más tardaron o más atrasados)
     Pct_neg_sup = round(mean(entregados$resena_negativa[out_sup]) * 100, 1),
@@ -142,7 +140,7 @@ datos_box <- do.call(rbind, lapply(vars_box, function(v) {
     x <- log10(x + 1)
     etiqueta <- paste0(v, " (log10)")
   }
-  data.frame(Variable = etiqueta, Valor = x)
+  data.frame(Variable = etiqueta, Valor = x[!is.na(x)])
 }))
 datos_box$Variable <- factor(datos_box$Variable, levels = unique(datos_box$Variable))
 
@@ -157,7 +155,7 @@ ggsave("figuras/boxplots_outliers.png", g_boxplots, width = 11, height = 4.5, dp
 
 # Revisión de valores imposibles (errores de carga): todos deben dar 0
 c(precio_cero      = sum(pedidos$PRECIO_TOTAL <= 0),
-  peso_cero        = sum(pedidos$PESO_TOTAL_G <= 0),
+  peso_cero        = sum(pedidos$PESO_TOTAL_G <= 0, na.rm = TRUE),
   dias_negativos   = sum(entregados$DIAS_ENTREGA < 0),
   atraso_imposible = sum(entregados$DIAS_ATRASO > entregados$DIAS_ENTREGA))
 
@@ -190,7 +188,9 @@ vars_cor <- c("N_ITEMS", "N_VENDEDORES", "PRECIO_TOTAL", "FLETE_TOTAL",
               "PESO_TOTAL_G", "DIAS_ENTREGA", "DIAS_ATRASO", "HORA_COMPRA",
               "resena_negativa")
 
-matriz_cor <- round(cor(entregados[, vars_cor], method = "spearman"), 2)
+# Los 22 pedidos sin peso se omiten solo en los pares donde falta el dato.
+matriz_cor <- round(cor(entregados[, vars_cor], method = "spearman",
+                        use = "pairwise.complete.obs"), 2)
 matriz_cor
 
 # Correlación de cada variable con el target, de mayor a menor
@@ -202,9 +202,14 @@ names(datos_cor) <- c("Var1", "Var2", "Correlacion")
 g_correlacion <- ggplot(datos_cor, aes(Var1, Var2, fill = Correlacion)) +
   geom_tile(color = "white") +
   geom_text(aes(label = format(Correlacion, decimal.mark = ",")), size = 3) +
+  # La leyenda se muestra como cuadros de color (guide = "legend") y no como barra
+  # continua: la barra continua (colourbar) falla en algunas instalaciones de
+  # ggplot2 4.0 con el error "no applicable method for `@` applied to NULL".
   scale_fill_gradient2(low = "#B2182B", mid = "white", high = "#2166AC",
                        midpoint = 0, limits = c(-1, 1),
-                       labels = function(x) format(x, decimal.mark = ",")) +
+                       breaks = c(1, 0.5, 0, -0.5, -1),
+                       labels = function(x) format(x, decimal.mark = ","),
+                       guide = guide_legend(override.aes = list(colour = "grey60"))) +
   labs(x = NULL, y = NULL, fill = "Correlación",
        title = "Mapa de calor de correlación (Spearman, pedidos entregados)") +
   theme_minimal() +
@@ -218,8 +223,17 @@ ggsave("figuras/mapa_calor_correlacion.png", g_correlacion, width = 8, height = 
 # 4. MULTICOLINEALIDAD: VIF (factor de inflación de la varianza)
 # -----------------------------------------------------------------------------
 # Cada predictor se explica con los demás. VIF = 1 / (1 - R²).
-# Menos de 5 se considera aceptable. Aquí sí se usan todos los pedidos e incluye
-# ENTREGADO, porque así es como van a entrar los datos al modelo.
+# Menos de 5 se considera aceptable. Se usan todos los pedidos e incluye ENTREGADO,
+# porque así es como van a entrar los datos al modelo.
+#
+# El VIF necesita datos completos. Se calcula sobre una COPIA (datos_vif) rellenada
+# con medianas solo para este diagnóstico. Esa copia no alimenta al modelo, así que
+# no es fuga: "pedidos" sigue sin rellenar.
+datos_vif <- pedidos
+datos_vif$DIAS_ENTREGA[is.na(datos_vif$DIAS_ENTREGA)] <- median(datos_vif$DIAS_ENTREGA, na.rm = TRUE)
+datos_vif$DIAS_ATRASO[is.na(datos_vif$DIAS_ATRASO)]   <- median(datos_vif$DIAS_ATRASO,  na.rm = TRUE)
+datos_vif$PESO_TOTAL_G[is.na(datos_vif$PESO_TOTAL_G)] <- median(datos_vif$PESO_TOTAL_G, na.rm = TRUE)
+
 predictores <- c("N_ITEMS", "N_VENDEDORES", "PRECIO_TOTAL", "FLETE_TOTAL",
                  "PESO_TOTAL_G", "DIAS_ENTREGA", "DIAS_ATRASO", "HORA_COMPRA",
                  "ENTREGADO")
@@ -227,7 +241,7 @@ predictores <- c("N_ITEMS", "N_VENDEDORES", "PRECIO_TOTAL", "FLETE_TOTAL",
 tabla_vif <- data.frame(
   Variable = predictores,
   VIF = sapply(predictores, function(v) {
-    r2 <- summary(lm(reformulate(setdiff(predictores, v), v), data = pedidos))$r.squared
+    r2 <- summary(lm(reformulate(setdiff(predictores, v), v), data = datos_vif))$r.squared
     round(1 / (1 - r2), 2)
   }),
   row.names = NULL
