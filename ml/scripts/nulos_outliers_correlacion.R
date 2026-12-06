@@ -201,9 +201,10 @@ names(datos_cor) <- c("Var1", "Var2", "Correlacion")
 
 g_correlacion <- ggplot(datos_cor, aes(Var1, Var2, fill = Correlacion)) +
   geom_tile(color = "white") +
-  geom_text(aes(label = Correlacion), size = 3) +
+  geom_text(aes(label = format(Correlacion, decimal.mark = ",")), size = 3) +
   scale_fill_gradient2(low = "#B2182B", mid = "white", high = "#2166AC",
-                       midpoint = 0, limits = c(-1, 1)) +
+                       midpoint = 0, limits = c(-1, 1),
+                       labels = function(x) format(x, decimal.mark = ",")) +
   labs(x = NULL, y = NULL, fill = "Correlación",
        title = "Mapa de calor de correlación (Spearman, pedidos entregados)") +
   theme_minimal() +
