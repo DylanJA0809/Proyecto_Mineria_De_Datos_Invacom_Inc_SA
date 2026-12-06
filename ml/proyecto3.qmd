@@ -37,7 +37,7 @@ library(knitr)
 ### De dónde salen los datos
 
 Los datos salen del data warehouse `OLIST_DW` que armamos en el proyecto anterior. La consulta
-está en `ml/pedidos.sql` y une la tabla de hechos `FACT_VENTAS` con cuatro dimensiones:
+está en `ml/datos/pedidos.sql` y une la tabla de hechos `FACT_VENTAS` con cuatro dimensiones:
 
 - `DIM_PRODUCTO`: categoría y peso de cada producto.
 - `DIM_CLIENTE`: estado (región de Brasil) donde vive el cliente.
@@ -85,12 +85,13 @@ group by f.order_id;
 
 </details>
 
-El resultado se exportó a `ml/pedidos.csv`, que es el archivo que leemos en R.
+El resultado se exportó a `ml/datos/pedidos.csv`, que es el archivo que leemos en R. Los campos
+vacíos se leen como `NA`.
 
 ```{r}
 #| label: carga-datos
 
-pedidos <- read.csv("pedidos.csv", stringsAsFactors = FALSE)
+pedidos <- read.csv("datos/pedidos.csv", stringsAsFactors = FALSE, na.strings = "")
 ```
 
 ### Dimensiones
@@ -130,7 +131,6 @@ La cardinalidad es la cantidad de valores distintos que tiene cada columna.
 
 ```{r}
 #| label: cardinalidad
-#| output: false
 
 cardinalidad <- data.frame(
   Columna = names(pedidos),
@@ -151,8 +151,8 @@ Lo que más llama la atención:
 - `ESTADO_CLIENTE` (27) y `ESTADO_VENDEDOR` (23) tienen una cardinalidad media y se pueden
   usar sin mucho problema.
 - `PRECIO_TOTAL` y `FLETE_TOTAL` tienen miles de valores distintos porque son montos continuos.
-- `A_TIEMPO` debería tener 2 valores (S y N), pero aparecen 3. El tercero es un texto vacío en
-  2087 pedidos que nunca se entregaron, y por eso tampoco tienen `DIAS_ENTREGA` ni `DIAS_ATRASO`.
+- `A_TIEMPO` debería tener 2 valores (S y N), pero aparecen 3. El tercero es `NA` en los 2087
+  pedidos que nunca se entregaron, que por eso tampoco tienen `DIAS_ENTREGA` ni `DIAS_ATRASO`.
   En esas dos columnas el conteo también suma uno de más por el `NA`. Este caso se trata en la
   revisión de nulos.
 
@@ -235,15 +235,6 @@ round(prop.table(table(pedidos$resena_negativa)) * 100, 1)
 #| label: modelo-rf
 
 # randomForest o ranger
-
-```
-
-## Gradient Boosting
-
-```{r}
-#| label: modelo-xgboost
-
-# xgboost
 
 ```
 

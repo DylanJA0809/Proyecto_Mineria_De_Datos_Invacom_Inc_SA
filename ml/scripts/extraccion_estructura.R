@@ -4,7 +4,7 @@
 # =============================================================================
 
 # Lectura del dataset (resultado de pedidos.sql sobre OLIST_DW)
-pedidos <- read.csv("datos/pedidos.csv", stringsAsFactors = FALSE)
+pedidos <- read.csv("datos/pedidos.csv", stringsAsFactors = FALSE, na.strings = "")
 
 # Dimensiones: filas y columnas
 dim(pedidos)
@@ -27,4 +27,4 @@ cardinalidad
 # sum(duplicated(pedidos$ORDER_ID))
 
 # Pedidos sin dato de entrega a tiempo (los 2087 que no se entregaron)
-# sum(pedidos$A_TIEMPO == "")
+# sum(is.na(pedidos$A_TIEMPO))

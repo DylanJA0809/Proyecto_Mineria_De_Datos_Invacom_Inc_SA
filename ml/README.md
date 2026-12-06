@@ -14,7 +14,7 @@ El CSV sí va en el repo (es la excepción en el `.gitignore`), para que cada in
 `git pull` sin tener que conectarse a la base. Se carga en `scripts/extraccion_estructura.R`:
 
 ```r
-pedidos <- read.csv("datos/pedidos.csv", stringsAsFactors = FALSE)
+pedidos <- read.csv("datos/pedidos.csv", stringsAsFactors = FALSE, na.strings = "")
 ```
 
 ## Cómo trabajar
@@ -22,8 +22,8 @@ pedidos <- read.csv("datos/pedidos.csv", stringsAsFactors = FALSE)
 1. Hacer `git pull` y abrir `ml.Rproj` en RStudio. Así el directorio de trabajo queda en `ml/` y las
    rutas funcionan sin `setwd()`.
 2. Cada integrante programa y prueba su parte en su script de `scripts/`.
-3. En `proyecto3.qmd` solo va lo que se muestra en la exposición: una tabla, un gráfico o una cifra
-   con un texto corto. Cada sección corre su script con `source()` sin mostrar el código.
+3. Cuando funciona, el código pasa a su sección de `proyecto3.qmd`, con una tabla, un gráfico o una
+   cifra y un texto corto. El código queda plegado («Ver código»).
 4. Los gráficos para las láminas se guardan en `figuras/`.
 5. Para generar el documento, abrir `proyecto3.qmd` y presionar **Render**.
 
@@ -41,6 +41,7 @@ En el dataset hay 13 894 pedidos con reseña negativa de 97 917 (14,2 %).
 |---|---|
 | Regresión logística | `glm()` (viene con R) |
 | Random Forest | `randomForest` o `ranger` |
-| Gradient Boosting | `xgboost` |
+
+Son dos modelos, como pide el enunciado.
 
 Para la evaluación (matriz de confusión, ROC/AUC): `caret` y `pROC`.
