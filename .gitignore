@@ -28,3 +28,16 @@ __pycache__/
 Thumbs.db
 desktop.ini
 ~$*
+
+# Excepción: dataset del proyecto #3, lo lee R desde el repo
+!ml/datos/pedidos.csv
+
+# R / RStudio
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+
+# Quarto: archivos temporales que se crean al hacer Render
+.quarto/
+*_files/

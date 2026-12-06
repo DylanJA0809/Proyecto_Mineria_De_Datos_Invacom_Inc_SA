@@ -1,0 +1,290 @@
+---
+title: "Proyecto 3: Predicción de reseñas negativas"
+subtitle: "Minería de datos, III-26, SC-02 · Invacom Inc. S.A."
+author:
+  - Karol Miranda Mora
+  - Katherine Solis Ramirez
+  - Dylan Jimenez Alfaro
+  - Josué David Alvarez Villalobos
+lang: es
+format:
+  html:
+    toc: false
+    number-sections: true
+    page-layout: full
+    code-fold: true
+    code-summary: "Ver código"
+    code-tools: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Paquetes que se usan en todo el documento.
+# Cada integrante agrega aquí los que necesite su sección.
+library(knitr)
+```
+
+# Fase I: Comprensión y preparación de los datos
+
+## Extracción del DW y estructura del dataset (Karol)
+
+### De dónde salen los datos
+
+Los datos salen del data warehouse `OLIST_DW` que armamos en el proyecto anterior. La consulta
+está en `ml/pedidos.sql` y une la tabla de hechos `FACT_VENTAS` con cuatro dimensiones:
+
+- `DIM_PRODUCTO`: categoría y peso de cada producto.
+- `DIM_CLIENTE`: estado (región de Brasil) donde vive el cliente.
+- `DIM_VENDEDOR`: estado desde donde envía el vendedor.
+- `DIM_FECHA`: mes, día de la semana y si la compra fue en fin de semana.
+
+En `FACT_VENTAS` cada fila es un producto dentro de un pedido. Pero lo que queremos predecir es si
+el **pedido** recibe una reseña mala, así que agrupamos por `order_id` para dejar una sola fila por
+pedido. Al agrupar, los montos se suman (precio, flete, peso), se cuentan los ítems y los
+vendedores, y para la categoría y el estado del vendedor se toma el del primer ítem del pedido.
+
+También dejamos solo los pedidos que tienen reseña (`puntaje_resena is not null`), porque sin
+reseña no hay forma de saber si el cliente quedó contento o no.
+
+<details>
+<summary>Ver consulta SQL</summary>
+
+```sql
+select f.order_id,
+       max(f.estado_pedido)            as estado_pedido,
+       count(*)                        as n_items,
+       count(distinct f.vendedor_key)  as n_vendedores,
+       sum(f.precio)                   as precio_total,
+       sum(f.flete)                    as flete_total,
+       sum(p.peso_g)                   as peso_total_g,
+       max(p.categoria) keep (dense_rank first order by f.order_item_id) as categoria,
+       max(c.estado)                   as estado_cliente,
+       max(v.estado) keep (dense_rank first order by f.order_item_id) as estado_vendedor,
+       max(d.mes)                      as mes,
+       max(d.dia_semana)               as dia_semana,
+       max(d.fin_de_semana)            as fin_de_semana,
+       max(f.hora_compra)              as hora_compra,
+       max(f.dias_entrega)             as dias_entrega,
+       max(f.dias_atraso)              as dias_atraso,
+       max(f.a_tiempo)                 as a_tiempo,
+       max(f.puntaje_resena)           as puntaje_resena
+from olist_dw.fact_ventas f
+join olist_dw.dim_producto p on p.producto_key = f.producto_key
+join olist_dw.dim_cliente  c on c.cliente_key  = f.cliente_key
+join olist_dw.dim_vendedor v on v.vendedor_key = f.vendedor_key
+join olist_dw.dim_fecha    d on d.fecha_key    = f.fecha_key
+where f.puntaje_resena is not null
+group by f.order_id;
+```
+
+</details>
+
+El resultado se exportó a `ml/pedidos.csv`, que es el archivo que leemos en R.
+
+```{r}
+#| label: carga-datos
+
+pedidos <- read.csv("pedidos.csv", stringsAsFactors = FALSE)
+```
+
+### Dimensiones
+
+```{r}
+#| label: dimensiones
+
+dim(pedidos)
+```
+
+El dataset tiene `r format(nrow(pedidos), big.mark = " ")` pedidos y `r ncol(pedidos)` columnas.
+Es una buena cantidad de datos para entrenar los modelos, porque hay suficientes casos de los dos
+tipos (reseñas buenas y malas).
+
+### Tipos de dato
+
+```{r}
+#| label: tipos
+#| output: false
+
+str(pedidos)
+```
+
+En resumen, el dataset tiene un identificador (`ORDER_ID`), 7 columnas numéricas (montos,
+peso, conteos y días), 4 categóricas (categoría del producto, estado del pedido y los estados
+del cliente y del vendedor), 3 de tiempo (mes, día de la semana y hora), 2 binarias
+(fin de semana y entrega a tiempo) y `PUNTAJE_RESENA`, que es de donde sale el target.
+
+Hay que tener en cuenta que R lee algunas columnas con un tipo que no es el que les corresponde.
+`MES`, `DIA_SEMANA` y `HORA_COMPRA` quedan como números enteros, pero en realidad son categorías
+de tiempo. `FIN_DE_SEMANA` y `A_TIEMPO` quedan como texto ("S" o "N"), pero son binarias. Esto se
+corrige en la codificación.
+
+### Cardinalidad
+
+La cardinalidad es la cantidad de valores distintos que tiene cada columna.
+
+```{r}
+#| label: cardinalidad
+#| output: false
+
+cardinalidad <- data.frame(
+  Columna = names(pedidos),
+  Valores_distintos = sapply(pedidos, function(x) length(unique(x))),
+  row.names = NULL
+)
+cardinalidad <- cardinalidad[order(cardinalidad$Valores_distintos), ]
+
+kable(cardinalidad, col.names = c("Columna", "Valores distintos"), row.names = FALSE)
+```
+
+Lo que más llama la atención:
+
+- `ORDER_ID` tiene un valor distinto por fila, lo que confirma que quedó un pedido por fila. No
+  sirve como predictor y se saca antes de entrenar.
+- `CATEGORIA` tiene 74 valores. Son muchas categorías para convertirlas todas en variables
+  dummy, así que conviene agrupar las menos frecuentes.
+- `ESTADO_CLIENTE` (27) y `ESTADO_VENDEDOR` (23) tienen una cardinalidad media y se pueden
+  usar sin mucho problema.
+- `PRECIO_TOTAL` y `FLETE_TOTAL` tienen miles de valores distintos porque son montos continuos.
+- `A_TIEMPO` debería tener 2 valores (S y N), pero aparecen 3. El tercero es un texto vacío en
+  2087 pedidos que nunca se entregaron, y por eso tampoco tienen `DIAS_ENTREGA` ni `DIAS_ATRASO`.
+  En esas dos columnas el conteo también suma uno de más por el `NA`. Este caso se trata en la
+  revisión de nulos.
+
+## Nulos, outliers y correlación (Katherine)
+
+```{r}
+#| label: nulos
+
+# Conteo de nulos por columna
+
+```
+
+```{r}
+#| label: outliers
+
+# Revisión de valores atípicos (boxplots, rango intercuartílico)
+
+```
+
+```{r}
+#| label: correlacion
+
+# Matriz de correlación de las variables numéricas
+
+```
+
+## Codificación, escalado y partición estratificada (Dylan)
+
+```{r}
+#| label: codificacion
+
+# Conversión de tipos y variables dummy
+
+```
+
+```{r}
+#| label: escalado
+
+# Escalado de las variables numéricas
+
+```
+
+```{r}
+#| label: particion
+
+# Partición entrenamiento/prueba estratificada por resena_negativa
+
+```
+
+## Justificación del target (Josué)
+
+**Variable dependiente:** `resena_negativa`. Vale 1 si `PUNTAJE_RESENA` es 1 o 2, y 0 si es de 3 a 5.
+
+```{r}
+#| label: target
+
+pedidos$resena_negativa <- ifelse(pedidos$PUNTAJE_RESENA <= 2, 1, 0)
+
+table(pedidos$resena_negativa)
+round(prop.table(table(pedidos$resena_negativa)) * 100, 1)
+```
+
+<!-- Josué: aquí va el texto de la justificación. Las cifras correctas son por pedido:
+13 894 reseñas negativas de 97 917 (14,2 %). -->
+
+# Fase II: Modelado
+
+## Regresión logística (Katherine)
+
+```{r}
+#| label: modelo-logistica
+
+# glm(resena_negativa ~ ..., family = binomial, data = entrenamiento)
+
+```
+
+## Random Forest (Josué)
+
+```{r}
+#| label: modelo-rf
+
+# randomForest o ranger
+
+```
+
+## Gradient Boosting
+
+```{r}
+#| label: modelo-xgboost
+
+# xgboost
+
+```
+
+# Fase III: Evaluación (Dylan)
+
+## Matriz de confusión
+
+```{r}
+#| label: matriz-confusion
+
+```
+
+## Curva ROC y AUC
+
+```{r}
+#| label: roc-auc
+
+```
+
+## Tabla comparativa de modelos
+
+```{r}
+#| label: tabla-comparativa
+
+```
+
+# Fase IV: Interpretación
+
+## Importancia de variables (Josué)
+
+```{r}
+#| label: importancia
+
+```
+
+## Recomendaciones (Josué)
+
+1.
+2.
+3.
+
+## Traducción al negocio (Karol)
+
+<!-- Qué significan los resultados para Invacom, en palabras sencillas. -->
