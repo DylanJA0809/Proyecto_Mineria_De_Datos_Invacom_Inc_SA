@@ -41,3 +41,4 @@ desktop.ini
 # Quarto: archivos temporales que se crean al hacer Render
 .quarto/
 *_files/
+.Rproj.user

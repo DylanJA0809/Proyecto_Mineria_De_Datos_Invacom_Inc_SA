@@ -159,25 +159,125 @@ Lo que más llama la atención:
 ## Nulos, outliers y correlación (Katherine)
 
 ```{r}
-#| label: nulos
+#| label: script-nulos
+#| include: false
 
-# Conteo de nulos por columna
+source("scripts/nulos_outliers_correlacion.R")
+```
 
+### Valores nulos
+
+```{r}
+#| label: tabla-nulos
+
+kable(tabla_nulos, row.names = FALSE,
+      col.names = c("Columna", "Nulos", "% del total"))
+```
+
+Solo cuatro columnas tienen nulos, y casi todos vienen del mismo grupo: **2087 pedidos que no
+tienen fecha de entrega** (cancelados, facturados, en proceso, enviados que no llegaron, etc.). Por
+eso tampoco tienen días de atraso ni dato de si llegaron a tiempo.
+
+Decidimos **no eliminarlos**. El `r round(tasa_neg_no_entregados * 100, 1)` % de estos pedidos tiene
+reseña negativa, contra el `r round(tasa_neg_entregados * 100, 1)` % de los entregados. Si los
+borramos, el modelo pierde justo el grupo donde más clientes quedan molestos.
+
+Tampoco tiene sentido inventarles un tiempo de entrega, porque en estos pedidos el dato no falta:
+no aplica, ya que el pedido nunca llegó. Por eso usamos el **método del indicador**:
+
+- Creamos la columna `ENTREGADO` (1 si tiene fecha de entrega, 0 si no), que le dice al modelo
+  cuáles son estos pedidos.
+- Llenamos `DIAS_ENTREGA` y `DIAS_ATRASO` con la mediana de los entregados (`r mediana_entrega` y
+  `r mediana_atraso` días). Es solo un valor neutro para que el modelo pueda usar la fila; quien
+  marca la diferencia es `ENTREGADO`.
+- Pusimos `A_TIEMPO` en "N", porque un pedido que no llegó tampoco llegó a tiempo.
+
+Los 22 nulos de `PESO_TOTAL_G` se llenaron con la mediana del peso de su categoría, porque el peso
+depende mucho del tipo de producto. Son tan pocos (0,02 %) que no cambian el resultado.
+
+### Outliers
+
+Los outliers se buscaron solo en los pedidos entregados, para que los días imputados no influyan.
+
+```{r}
+#| label: tabla-outliers
+
+kable(tabla_outliers, row.names = FALSE,
+      col.names = c("Variable", "Escala del IQR", "Límite inferior", "Límite superior",
+                    "Outliers bajos", "Outliers altos", "% de pedidos",
+                    "% negativas en outliers altos"))
 ```
 
 ```{r}
-#| label: outliers
+#| label: boxplots
+#| fig-width: 11
+#| fig-height: 4.5
 
-# Revisión de valores atípicos (boxplots, rango intercuartílico)
-
+g_boxplots
 ```
+
+Usamos la regla del IQR (Q1 − 1.5·IQR y Q3 + 1.5·IQR). En precio, flete y peso la aplicamos sobre
+el logaritmo, porque casi todos los pedidos son baratos y livianos y unos pocos son muy grandes. En
+la escala original, entre el 8 % y el 14 % de los pedidos salían como outliers, cuando en realidad
+son pedidos normales que forman la cola de la distribución. En escala logarítmica quedan solo los
+casos de verdad extremos.
+
+Decidimos **no eliminar los outliers**:
+
+- **Son valores reales, no errores.** Revisamos y no hay precios ni pesos en cero, días de entrega
+  negativos ni atrasos mayores que el tiempo de entrega. Los outliers bajos del flete son envíos
+  gratis (`r sum(pedidos$FLETE_TOTAL == 0)` pedidos con flete 0), que también son reales.
+- **Son la señal que buscamos.** De los pedidos con un atraso fuera de lo normal, el
+  `r tabla_outliers$Pct_neg_sup[tabla_outliers$Variable == "DIAS_ATRASO"]` % tiene reseña negativa,
+  y de los que tardaron demasiado en llegar, el
+  `r tabla_outliers$Pct_neg_sup[tabla_outliers$Variable == "DIAS_ENTREGA"]` %. El promedio de los
+  entregados es `r round(tasa_neg_entregados * 100, 1)` %. Si los quitamos, el modelo pierde
+  justo los casos que más necesita aprender.
+- **Cada modelo los maneja distinto.** Random Forest no se ve afectado por valores extremos, porque
+  separa los datos por rangos. En la regresión logística sí pueden pesar, así que para ese modelo se
+  recomienda aplicar `log10(x + 1)` a precio, flete y peso en el escalado, la misma transformación
+  que usamos aquí.
+
+`N_ITEMS` no se analizó con IQR: el `r pct_un_item` % de los pedidos tiene un solo producto, así que
+cualquier pedido con dos o más saldría como outlier.
+
+### Correlación y multicolinealidad
 
 ```{r}
-#| label: correlacion
+#| label: mapa-calor
+#| fig-width: 8
+#| fig-height: 7
 
-# Matriz de correlación de las variables numéricas
-
+g_correlacion
 ```
+
+Usamos la correlación de **Spearman** y no la de Pearson. Las variables de montos y días están muy
+sesgadas, y Pearson se deja arrastrar por los pocos valores extremos; Spearman trabaja con el orden
+de los valores, así que no le afectan. También la calculamos solo con los pedidos entregados, porque
+en los otros los días son imputados y crearían una relación artificial.
+
+Lo que más se relaciona con una reseña negativa es la entrega: los días de entrega
+(`r matriz_cor["DIAS_ENTREGA", "resena_negativa"]`) y los días de atraso
+(`r matriz_cor["DIAS_ATRASO", "resena_negativa"]`). A eso se suma que el pedido no se entregue, que
+como vimos en la parte de nulos sube la tasa de reseñas negativas de 12,8 % a 77,5 %. El precio, el
+peso y la hora de compra casi no tienen relación con el target.
+
+Entre las predictoras, las correlaciones más altas son precio con peso
+(`r matriz_cor["PRECIO_TOTAL", "PESO_TOTAL_G"]`), flete con peso
+(`r matriz_cor["FLETE_TOTAL", "PESO_TOTAL_G"]`) y precio con flete
+(`r matriz_cor["PRECIO_TOTAL", "FLETE_TOTAL"]`), lo que tiene sentido: un pedido más grande cuesta
+más y paga más envío. Para confirmar que no hay multicolinealidad calculamos el VIF, que mide qué
+tanto se puede explicar cada variable con todas las demás juntas:
+
+```{r}
+#| label: tabla-vif
+
+kable(tabla_vif, row.names = FALSE)
+```
+
+Todos los valores están entre 1 y `r max(tabla_vif$VIF)`, muy por debajo de 5, que es el límite que
+se suele usar. Por eso no hace falta eliminar ninguna variable antes de entrenar los modelos.
+
 
 ## Codificación, escalado y partición estratificada (Dylan)
 
