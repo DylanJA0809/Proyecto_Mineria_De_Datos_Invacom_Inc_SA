@@ -215,8 +215,26 @@ table(pedidos$resena_negativa)
 round(prop.table(table(pedidos$resena_negativa)) * 100, 1)
 ```
 
-<!-- Josué: aquí va el texto de la justificación. Las cifras correctas son por pedido:
-13 894 reseñas negativas de 97 917 (14,2 %). -->
+De los `r format(nrow(pedidos), big.mark = " ")` pedidos, `r format(sum(pedidos$resena_negativa), big.mark = " ")`
+tienen una reseña negativa (`r format(round(mean(pedidos$resena_negativa) * 100, 1), decimal.mark = ",")` %).
+
+**Por qué importa al negocio.** Un cliente insatisfecho deja una reseña pública que aleja a otros
+compradores, y es menos probable que vuelva a comprar. Si el modelo identifica los pedidos con riesgo
+de terminar mal, la empresa puede intervenir antes de que llegue la reseña: avisar al cliente de un
+atraso, darle un cupón o priorizar el envío.
+
+**Por qué sale de `PUNTAJE_RESENA`.** Es la única columna del DW que mide el resultado para el
+cliente. Las demás (días de entrega, atraso, flete, precio, categoría, estados) son posibles causas,
+así que funcionan como predictoras.
+
+**Por qué es binaria.** Las estrellas son categorías ordenadas, no una cantidad continua: una
+regresión daría valores sin sentido como 3,7 estrellas. Además, la decisión del negocio es de sí o
+no (intervenir o no), y el 3 se toma como neutral, por eso queda del lado positivo.
+
+**El desbalance.** Solo uno de cada siete pedidos es negativo. Un modelo que diga siempre «no» acierta
+el `r format(round(100 - mean(pedidos$resena_negativa) * 100, 1), decimal.mark = ",")` % de las veces sin servir para nada, así que
+el accuracy solo no basta: se miran también el recall, el F1 y el AUC, y la partición entre
+entrenamiento y prueba se hace estratificada para conservar la proporción.
 
 # Fase II: Modelado
 
