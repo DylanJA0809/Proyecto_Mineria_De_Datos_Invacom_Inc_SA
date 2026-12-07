@@ -539,11 +539,77 @@ matriz de confusión, la curva ROC y la comparación con Random Forest se hacen 
 ## Random Forest (Josué)
 
 ```{r}
-#| label: modelo-rf
+#| label: script-rf
+#| include: false
 
-# randomForest o ranger
-
+source("scripts/random_forest.R")
 ```
+
+Un Random Forest es un conjunto de muchos árboles de decisión. Cada árbol se entrena con una muestra
+al azar de los pedidos, y en cada corte solo puede elegir entre unas pocas variables, también al
+azar. Así los árboles salen distintos entre sí, y al promediar sus votos se cancelan los errores de
+cada uno. La probabilidad de reseña negativa de un pedido es la proporción de árboles que votan por
+"negativa".
+
+Lo elegimos como segundo modelo porque es muy distinto a la logística:
+
+- **Capta relaciones no lineales e interacciones** sin que haya que escribirlas. Por ejemplo, que
+  unos días de atraso pesen distinto según el estado del cliente.
+- **Un solo árbol se aprende el entrenamiento de memoria**; al promediar cientos de árboles, eso se
+  corrige.
+- **Da la importancia de cada variable**, que se usa en la Fase IV.
+
+Usa los conjuntos `entrenamiento` y `prueba` **sin escalar**. Un árbol solo pregunta "¿es mayor o
+menor que X?", así que la escala no cambia nada, y tampoco el logaritmo. Las categorías entran tal
+cual, sin variables dummy: con un target binario, `ranger` ordena los niveles de cada categoría
+según su tasa de reseñas negativas y corta sobre ese orden.
+
+### Mismas condiciones que la logística
+
+Para que la comparación sea justa, el Random Forest se ajusta igual que la regresión logística:
+
+- **Los mismos pesos por clase:** un error en un pedido negativo cuenta
+  `r num(round(peso_neg_rf / peso_noneg_rf, 1))` veces más que uno en un pedido no negativo.
+- **La misma validación cruzada** de 5 partes sobre el entrenamiento.
+- **La misma métrica para elegir:** el AUC.
+
+### Ajuste de hiperparámetros
+
+Ajustamos dos hiperparámetros:
+
+- **mtry:** cuántas variables puede mirar cada corte. Con pocas, los árboles salen más distintos
+  entre sí; con muchas, se parecen más.
+- **min.node.size:** cuántos pedidos debe tener como mínimo cada hoja del árbol. Con hojas
+  pequeñas, el árbol baja hasta casos muy particulares y puede memorizar el entrenamiento; con hojas
+  grandes, el árbol es más simple.
+
+El número de árboles se dejó fijo en `r n_arboles_rf`. Probamos
+`r nrow(resultados_rf_cv)` combinaciones (`r length(unique(resultados_rf_cv$mtry))` valores de mtry por
+`r length(unique(resultados_rf_cv$min.node.size))` de min.node.size), cada una con validación cruzada de 5
+partes.
+
+```{r}
+#| label: tuning-rf
+#| fig-width: 10
+#| fig-height: 5.5
+
+g_tuning_rf
+```
+
+La mejor combinación fue **mtry = `r mejor_rf$mtry`** y
+**min.node.size = `r num(mejor_rf$min.node.size)`**, con un AUC de `r num(round(auc_cv_rf, 3))` en
+la validación cruzada. La logística tuvo `r num(round(auc_cv_logistica, 3))` con el mismo método.
+
+El gráfico muestra que las hojas pequeñas son las peores: con 10 pedidos por hoja, el AUC baja a
+medida que sube mtry, porque los árboles memorizan el entrenamiento. Desde 200 pedidos por hoja y
+con mtry de 4 o más, las curvas quedan casi planas: entre la mejor y la peor de esas combinaciones
+hay `r num(round(diff(range(resultados_rf_cv$ROC[resultados_rf_cv$min.node.size >= 200 & resultados_rf_cv$mtry >= 4])), 3))`
+de AUC, así que cualquiera daría un modelo casi igual.
+
+Las probabilidades del modelo sobre el conjunto de prueba quedan en `prob_rf_prueba`. Igual que en
+la logística, los pesos por clase las suben: sirven para ordenar los pedidos por riesgo y para
+elegir un umbral, pero no son la probabilidad real de una reseña negativa. La matriz de confusión,
+la curva ROC y la comparación se hacen en la evaluación.
 
 # Fase III: Evaluación (Dylan)
 
