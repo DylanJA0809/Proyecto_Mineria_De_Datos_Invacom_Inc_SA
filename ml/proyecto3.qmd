@@ -479,18 +479,25 @@ del umbral y funciona bien con clases desbalanceadas. El conjunto de prueba no s
 
 ```{r}
 #| label: tuning-logistica
-#| fig-width: 8
-#| fig-height: 4.5
+#| fig-width: 10
+#| fig-height: 5.5
 
 g_tuning_logistica
 ```
 
 La mejor combinación fue **alpha = `r num(mejor_logistica$alpha)`** y
 **lambda = `r num(signif(mejor_logistica$lambda, 2))`**, con un AUC de
-`r num(round(auc_cv_logistica, 3))` en la validación cruzada. Con alpha = 1 es un Lasso, así que el
-modelo dejó en cero `r n_coef_cero` de los `r n_coef_total` coeficientes: esas variables no
-aportaban. El gráfico muestra que, con lambdas pequeños, todos los alpha dan casi el mismo AUC, y
-que con lambdas grandes el freno es demasiado y el modelo empeora.
+`r num(round(auc_cv_logistica, 3))` en la validación cruzada.
+
+**Cómo leer el gráfico.** Cada línea es un tipo de regularización (alpha) y el eje horizontal es la
+fuerza del freno (lambda). Mientras más arriba, mejor predice el modelo. A la izquierda, con poco
+freno, todas las líneas están juntas cerca de 0,78: el tipo de freno casi no importa. A la derecha,
+con mucho freno, las líneas bajan porque el modelo pierde información; el Lasso es el que más cae,
+porque empieza a eliminar variables útiles. El punto elegido está justo antes de esa caída.
+
+Elegir el Lasso tiene una ventaja extra: el modelo dejó en cero `r n_coef_cero` de los
+`r n_coef_total` coeficientes, o sea, eliminó solo las variables que no aportaban. Queda un modelo
+más simple y fácil de explicar, con el mismo AUC.
 
 ### Interpretación de los coeficientes
 
@@ -610,6 +617,133 @@ Las probabilidades del modelo sobre el conjunto de prueba quedan en `prob_rf_pru
 la logística, los pesos por clase las suben: sirven para ordenar los pedidos por riesgo y para
 elegir un umbral, pero no son la probabilidad real de una reseña negativa. La matriz de confusión,
 la curva ROC y la comparación se hacen en la evaluación.
+
+## Desbalance y validación cruzada (Karol)
+
+```{r}
+#| label: script-desbalance
+#| include: false
+
+source("scripts/desbalance_validacion.R")
+```
+
+Solo el 14,2 % de los pedidos tiene reseña negativa. Con un desbalance así, un modelo puede quedar
+bien en números sin servir de nada: si dice siempre "no negativa", acierta el 86 % de las veces y no
+detecta ni un cliente molesto. En esta sección revisamos tres cosas de los dos modelos: cómo manejar
+ese desbalance, si los modelos están memorizando el entrenamiento y a partir de qué valor conviene
+marcar un pedido como riesgoso.
+
+Todo se hace con validación cruzada de 5 partes sobre el entrenamiento
+(`trainControl(method = "cv", number = 5)`). Usamos **las mismas 5 partes** para los dos modelos y
+las dos estrategias, para que la comparación sea justa, y cada modelo usa los hiperparámetros que ya
+se eligieron en su sección. La prueba no se usa en nada de esto.
+
+### Pesos por clase contra submuestreo
+
+Hay dos formas comunes de que el modelo no ignore las reseñas negativas:
+
+- **Pesos por clase:** se usan todos los pedidos, pero equivocarse con una negativa cuesta unas 6
+  veces más. Es lo que usaron los dos modelos.
+- **Submuestreo** (`sampling = "down"`): en cada parte se descartan al azar pedidos no negativos
+  hasta que queden tantos como negativos. Cada modelo entrena con unos
+  `r num(n_sub_parte)` pedidos en lugar de `r num(n_train_parte)`. El descarte se hace solo dentro
+  del entrenamiento de cada parte, así que la validación conserva la proporción real.
+
+```{r}
+#| label: tabla-desbalance
+
+kable(tabla_cv[, c("Modelo", "Estrategia", "AUC_val", "AUC_val_de", "Recall_05",
+                   "Precision_05", "F1_05")],
+      row.names = FALSE, format.args = list(decimal.mark = ","),
+      col.names = c("Modelo", "Estrategia", "AUC validación", "Desv. AUC",
+                    "Recall (umbral 0,5)", "Precisión (umbral 0,5)", "F1 (umbral 0,5)"))
+```
+
+Las dos estrategias dan prácticamente lo mismo: en los dos modelos la diferencia de AUC es de
+`r num(max(abs(tapply(tabla_cv$AUC_val, tabla_cv$Modelo, diff))))` o menos, más pequeña que lo que
+varía el AUC de una parte a otra. Por eso nos quedamos con los **pesos por clase**. Si dan el mismo
+resultado, es mejor la opción que usa todos los pedidos y no bota la mayoría de los datos.
+
+### Entrenamiento contra validación (sobreajuste)
+
+Para saber si un modelo aprendió patrones reales o solo memorizó, comparamos en cada una de las 5
+partes qué tan bien le va con los pedidos con que aprendió (entrenamiento) y con los que no vio
+(validación). Si la diferencia es grande, el modelo está sobreajustado.
+
+```{r}
+#| label: tabla-sobreajuste
+
+kable(tabla_cv[, c("Modelo", "Estrategia", "AUC_train", "AUC_val", "Diferencia")],
+      row.names = FALSE, format.args = list(decimal.mark = ","),
+      col.names = c("Modelo", "Estrategia", "AUC entrenamiento", "AUC validación", "Diferencia"))
+```
+
+```{r}
+#| label: grafico-sobreajuste
+#| fig-width: 10
+#| fig-height: 6
+
+g_sobreajuste
+```
+
+- **Regresión logística:** entrenamiento y validación quedan casi pegados (diferencia de
+  `r num(tabla_cv$Diferencia[tabla_cv$Modelo == "Regresión logística" & tabla_cv$Estrategia == "Pesos por clase"])`).
+  No hay sobreajuste. Tiene sentido, porque es un modelo simple y además está regularizado.
+- **Random Forest:** le va mejor con el entrenamiento
+  (`r num(tabla_cv$AUC_train[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`)
+  que con la validación
+  (`r num(tabla_cv$AUC_val[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`).
+  Esto es normal en un bosque: cada árbol ve sus propios pedidos de entrenamiento, así que siempre
+  los predice mejor. Lo importante es que el sobreajuste es **moderado y estable**: la validación
+  casi no cambia entre partes (desviación de
+  `r num(tabla_cv$AUC_val_de[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`)
+  y sigue siendo un poco mejor que la de la logística. Josué ya lo controló al elegir hojas grandes
+  (`r num(mejor_rf$min.node.size)` pedidos como mínimo), que fue lo que mejor validó.
+
+### Umbral de decisión
+
+El modelo da un valor entre 0 y 1 para cada pedido, y el umbral decide a partir de cuánto lo
+marcamos como "reseña negativa". Ahí hay un intercambio:
+
+- Con un **umbral bajo**, detectamos más clientes molestos (más **recall**), pero también marcamos
+  más pedidos que al final no tenían problema (menos **precisión**).
+- Con un **umbral alto** pasa lo contrario: menos falsas alarmas, pero se nos escapan más clientes.
+
+Para elegirlo usamos la predicción de validación de cada pedido del entrenamiento, o sea, la que hizo
+el modelo que no lo había visto.
+
+```{r}
+#| label: grafico-umbral
+#| fig-width: 11
+#| fig-height: 5.5
+
+g_umbral
+```
+
+```{r}
+#| label: tabla-umbrales
+
+kable(tabla_umbrales, row.names = FALSE, format.args = list(decimal.mark = ","),
+      col.names = c("Modelo", "Criterio", "Umbral", "Recall", "Precisión", "F1", "F2",
+                    "Alertas por cada 100 pedidos"))
+```
+
+Elegimos el umbral con mayor **F2**, una medida que le da el doble de importancia al recall que a la
+precisión. Lo hicimos así porque para Invacom los dos errores no cuestan lo mismo. Una falsa alarma
+cuesta un correo, un cupón o adelantar un envío. Un cliente molesto que no detectamos deja una reseña
+mala que ven otros compradores y probablemente no vuelve a comprar.
+
+Con este criterio, la logística usa un umbral de `r num(umbral_logistica)` y el Random Forest uno de
+`r num(umbral_rf)`. Así detectamos cerca de
+`r num(round(min(umbrales_elegidos$Recall) * 100))` a `r num(round(max(umbrales_elegidos$Recall) * 100))`
+de cada 100 reseñas negativas, contra unas 48 si usáramos el F1. A cambio, de cada 3 pedidos que
+marcamos, más o menos uno termina en reseña negativa. Si la empresa prefiere menos alertas, puede
+subir el umbral hacia el del F1; la tabla muestra las dos opciones.
+
+Estos umbrales están en la escala de las probabilidades con pesos, que salen más altas que el riesgo
+real. Por eso sirven para decidir qué pedidos marcar, pero no se deben leer como "40 % de
+probabilidad". En la evaluación se aplican al conjunto de prueba, que es donde se mide el resultado
+final.
 
 # Fase III: Evaluación (Dylan)
 

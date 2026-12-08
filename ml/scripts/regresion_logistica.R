@@ -106,8 +106,7 @@ auc_cv_logistica <- max(modelo_logistica$results$ROC)
 round(auc_cv_logistica, 3)
 
 # Gráfico del ajuste: AUC de validación cruzada según lambda, una línea por alpha.
-# Se marca el punto elegido y se rotulan las dos zonas (freno débil / fuerte)
-# para que se pueda leer sin explicación aparte.
+# El círculo marca la combinación elegida.
 resultados_cv <- modelo_logistica$results
 nombres_alpha <- c("0" = "0 (Ridge)", "0.25" = "0,25", "0.5" = "0,5",
                    "0.75" = "0,75", "1" = "1 (Lasso)")
@@ -116,41 +115,20 @@ resultados_cv$alpha <- factor(nombres_alpha[as.character(resultados_cv$alpha)],
 
 punto_mejor <- resultados_cv[resultados_cv$lambda == mejor_logistica$lambda &
                                resultados_cv$alpha == nombres_alpha[as.character(mejor_logistica$alpha)], ]
-etiqueta_mejor <- paste0("Elegido: alpha = ", format(mejor_logistica$alpha, decimal.mark = ","),
-                         ", lambda = ", format(signif(mejor_logistica$lambda, 2), decimal.mark = ","),
-                         "\nAUC = ", format(round(punto_mejor$ROC, 3), decimal.mark = ","))
-y_min <- min(resultados_cv$ROC)
-y_max <- max(resultados_cv$ROC)
 
 g_tuning_logistica <- ggplot(resultados_cv, aes(x = lambda, y = ROC, color = alpha)) +
   geom_vline(xintercept = mejor_logistica$lambda, linetype = "dashed", color = "grey40") +
   geom_line(linewidth = 0.9) +
-  geom_point(size = 1.4) +
-  geom_point(data = punto_mejor, aes(x = lambda, y = ROC), inherit.aes = FALSE,
-             shape = 21, size = 5, stroke = 1.3, color = "black", fill = NA) +
-  # Etiqueta del punto elegido, debajo del círculo y unida con una flecha
-  annotate("segment", x = mejor_logistica$lambda * 1.25, xend = mejor_logistica$lambda * 1.04,
-           y = y_max - (y_max - y_min) * 0.22, yend = punto_mejor$ROC - (y_max - y_min) * 0.02,
-           arrow = grid::arrow(length = grid::unit(0.2, "cm")), color = "black") +
-  annotate("label", x = mejor_logistica$lambda * 1.25, y = y_max - (y_max - y_min) * 0.22,
-           label = etiqueta_mejor, hjust = 0, vjust = 1, size = 3.4, label.size = 0.3,
-           fill = "white") +
-  # Rótulos de las dos zonas
-  annotate("text", x = 1e-4, y = y_min, hjust = 0, vjust = 0, size = 3.4, color = "grey30",
-           label = "← Freno débil: todas las combinaciones\npredicen casi igual (AUC cerca de 0,78)") +
-  annotate("text", x = 0.055, y = y_min + (y_max - y_min) * 0.3, hjust = 1, size = 3.4,
-           color = "grey30",
-           label = "Freno fuerte: el modelo pierde\ninformación y empeora →") +
-  scale_x_log10(labels = function(x) format(x, decimal.mark = ",", scientific = FALSE,
-                                             drop0trailing = TRUE)) +
+  geom_point(data = punto_mejor, shape = 21, size = 5, stroke = 1.3, color = "black") +
+  scale_x_log10(labels = function(x) format(x, decimal.mark = ",", scientific = FALSE, drop0trailing = TRUE)) +
   scale_y_continuous(labels = function(x) format(x, decimal.mark = ",")) +
   labs(x = "lambda: fuerza de la regularización (escala log)",
-       y = "AUC en validación cruzada\n(más alto = mejor)",
-       color = "alpha\n(tipo de\nregularización)",
+       y = "AUC en validación cruzada (más alto = mejor)",
+       color = "alpha",
        title = "Elección de alpha y lambda para la regresión logística",
-       subtitle = "100 combinaciones probadas con validación cruzada de 5 partes sobre el entrenamiento") +
-  theme_minimal(base_size = 12) +
-  theme(plot.title.position = "plot", panel.grid.minor = element_blank())
+       subtitle = paste0("El círculo es la combinación elegida: alpha = ", mejor_logistica$alpha,
+                         ", lambda = ", format(signif(mejor_logistica$lambda, 2), decimal.mark = ","))) +
+  theme_minimal(base_size = 12)
 g_tuning_logistica
 
 ggsave("figuras/tuning_logistica.png", g_tuning_logistica, width = 10, height = 5.5, dpi = 150)
