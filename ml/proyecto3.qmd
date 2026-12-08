@@ -747,26 +747,122 @@ final.
 
 # Fase III: Evaluación (Dylan)
 
+```{r}
+#| label: script-evaluacion
+#| include: false
+
+source("scripts/evaluacion.R")
+```
+
+Aquí se mide el resultado final de los dos modelos sobre el **conjunto de prueba**:
+`r num(length(real))` pedidos que ningún modelo vio al entrenar ni al elegir hiperparámetros,
+estrategia o umbral. Cada modelo usa el umbral que se eligió con la validación cruzada
+(`r format(umbral_logistica, nsmall = 2, decimal.mark = ",")` la logística y `r format(umbral_rf, nsmall = 2, decimal.mark = ",")` el Random Forest). Con la prueba no se
+elige nada: solo se mide.
+
 ## Matriz de confusión
 
 ```{r}
 #| label: matriz-confusion
+#| fig-width: 11
+#| fig-height: 5.5
 
+g_matrices
 ```
+
+Cada matriz reparte los pedidos de prueba en cuatro casos, según lo que predijo el modelo y la
+reseña que dejó el cliente:
+
+- **Detectada:** el modelo marcó el pedido y el cliente sí dejó una reseña negativa. Es donde la
+  empresa puede intervenir a tiempo.
+- **Falsa alarma:** el modelo marcó el pedido, pero el cliente quedó bien. Cuesta poco: un correo o
+  un cupón de más.
+- **Se escapó:** el cliente dejó una reseña negativa y el modelo no lo vio venir. Es el error más
+  caro.
+- **Bien descartada:** el modelo no lo marcó y el cliente quedó bien.
+
+De las `r num(sum(real == "negativa"))` reseñas negativas de la prueba, la logística detecta
+`r num(mat_rl$Pedidos[1])` y el Random Forest `r num(mat_rf$Pedidos[1])`. La logística detecta
+`r num(mat_rl$Pedidos[1] - mat_rf$Pedidos[1])` más, pero da `r num(mat_rl$Pedidos[2] - mat_rf$Pedidos[2])`
+falsas alarmas más (`r num(mat_rl$Pedidos[2])` contra `r num(mat_rf$Pedidos[2])`).
 
 ## Curva ROC y AUC
 
 ```{r}
 #| label: roc-auc
+#| fig-width: 9
+#| fig-height: 8.5
 
+g_roc
 ```
+
+La curva ROC muestra todos los umbrales posibles a la vez: para cada uno, qué porcentaje de las
+negativas se detecta (eje vertical) y qué porcentaje de los pedidos buenos se marca por error (eje
+horizontal). Un modelo que adivina al azar queda sobre la diagonal; mientras más se acerca la curva
+a la esquina de arriba a la izquierda, mejor.
+
+El **AUC** resume la curva en un número: es la probabilidad de que el modelo le dé más riesgo a un
+pedido con reseña negativa que a uno sin ella, tomados al azar. Vale 0,5 si adivina y 1 si acierta
+siempre.
+
+- Logística: **AUC = `r num(round(as.numeric(auc(roc_logistica)), 3))`**
+  (IC 95 %: `r format(round(ic_auc_logistica[1], 3), nsmall = 3, decimal.mark = ",")` a `r format(round(ic_auc_logistica[3], 3), nsmall = 3, decimal.mark = ",")`).
+- Random Forest: **AUC = `r num(round(as.numeric(auc(roc_rf)), 3))`**
+  (IC 95 %: `r format(round(ic_auc_rf[1], 3), nsmall = 3, decimal.mark = ",")` a `r format(round(ic_auc_rf[3], 3), nsmall = 3, decimal.mark = ",")`).
+
+Las dos curvas van casi juntas, con el Random Forest un poco por encima en casi todo el recorrido.
+Para saber si esa diferencia es real o casualidad usamos la **prueba de DeLong**, que compara dos
+curvas ROC medidas sobre los mismos pedidos. Da un valor p de
+`r num(signif(prueba_delong$p.value, 2))`, menor que 0,05: la diferencia es pequeña pero real.
+
+No usamos el umbral "óptimo" que calcula `pROC` sobre esta curva. Elegirlo con la prueba sería
+ajustar el modelo a los datos con que lo evaluamos. Los puntos marcados son los umbrales que ya
+venían de la validación cruzada.
 
 ## Tabla comparativa de modelos
 
 ```{r}
 #| label: tabla-comparativa
 
+opciones <- options(knitr.kable.NA = "—")
+tabla_kable <- kable(tabla_comparativa, row.names = FALSE, format.args = list(decimal.mark = ","),
+      col.names = c("Modelo", "Umbral", "AUC validación cruzada", "AUC prueba", "Accuracy",
+                    "Recall", "Precisión", "Especificidad", "F1", "F2",
+                    "Alertas por cada 100 pedidos"))
+options(opciones)
+tabla_kable
 ```
+
+**El AUC de la prueba casi no baja respecto al de la validación cruzada**
+(`r num(fila_rl$AUC_cv)` → `r num(fila_rl$AUC_prueba)` en la logística y
+`r num(fila_rf$AUC_cv)` → `r num(fila_rf$AUC_prueba)` en el Random Forest). Los dos modelos
+funcionan igual con pedidos nuevos que con los que conocían: no hay sobreajuste.
+
+**El accuracy engaña.** La última fila es un "modelo" que dice siempre "no negativa". Acierta el
+`r num(round(referencia$Accuracy * 100, 1))` % de las veces, más que los dos modelos, pero no detecta
+ni una reseña negativa. Con clases desbalanceadas el accuracy premia ignorar a la clase pequeña, por
+eso no lo usamos para elegir. Los modelos bajan el accuracy a propósito: aceptan más falsas
+alarmas para detectar a la mayoría de los clientes molestos.
+
+### Elección del mejor modelo
+
+Usamos la misma regla de todo el proyecto: primero el **AUC**, que no depende del umbral, y si
+empatan, el **F2**, el criterio de negocio con el que se eligieron los umbrales.
+
+**El mejor modelo es el `r modelo_elegido`:**
+
+- Tiene mayor AUC (`r num(fila_rf$AUC_prueba)` contra `r num(fila_rl$AUC_prueba)`), y la prueba de
+  DeLong confirma que la diferencia no es casualidad.
+- También gana en F2 (`r num(fila_rf$F2)` contra `r num(fila_rl$F2)`), F1, precisión y accuracy.
+- Con el umbral elegido detecta `r num(round(fila_rf$Recall * 100))` de cada 100 reseñas negativas y
+  marca `r num(fila_rf$Alertas_por_100)` de cada 100 pedidos. De cada 100 pedidos que marca,
+  `r num(round(fila_rf$Precision * 100))` terminan en reseña negativa, contra
+  `r num(round(fila_rl$Precision * 100))` de la logística.
+
+La logística detecta un poco más (`r num(round(fila_rl$Recall * 100))` de cada 100), pero porque usa
+un umbral más bajo y marca más pedidos (`r num(fila_rl$Alertas_por_100)` de cada 100). La diferencia
+entre los dos es pequeña, así que la logística sigue siendo útil como apoyo: sus coeficientes
+explican de forma directa qué sube y qué baja el riesgo, y eso se usa en la interpretación.
 
 # Fase IV: Interpretación
 
