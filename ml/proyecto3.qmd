@@ -868,16 +868,117 @@ explican de forma directa qué sube y qué baja el riesgo, y eso se usa en la in
 
 ## Importancia de variables (Josué)
 
+Como el mejor modelo fue el Random Forest, usamos su importancia de variables para saber qué es lo
+que más pesa en una reseña negativa.
+
+**Cómo se mide.** Tomamos el conjunto de prueba y desordenamos al azar una sola columna, por ejemplo
+los días de entrega, dejando las demás igual. Después volvemos a calcular el AUC. Si el AUC cae
+mucho, el modelo dependía de esa variable; si casi no cambia, no la usaba. Lo repetimos 5 veces por
+variable y promediamos.
+
 ```{r}
 #| label: importancia
+#| fig-width: 10
+#| fig-height: 6
 
+imp <- setNames(tabla_importancia$Caida_AUC, tabla_importancia$Variable)
+imp3 <- function(v) format(round(imp[[v]], 3), nsmall = 3, decimal.mark = ",")
+
+g_importancia
+```
+
+**Cómo leer el gráfico.** Cada barra es cuánto baja el AUC al desordenar esa variable. Mientras más
+larga, más la necesita el modelo. Las variables con 0 no aportan nada: el modelo predice igual sin
+ellas.
+
+Tres variables concentran casi todo:
+
+- **Productos en el pedido** (`r imp3("N_ITEMS")`).
+- **Días de entrega** (`r imp3("DIAS_ENTREGA")`).
+- **Llegó a tiempo** (`r imp3("A_TIEMPO")`).
+
+Les sigue la **categoría del producto** (`r imp3("CATEGORIA")`). El resto baja el AUC menos de 0,01,
+así que su aporte es muy pequeño. Cuándo se compró (mes, día, franja horaria) prácticamente no
+importa.
+
+**Por qué no usamos la importancia que trae `ranger`.** `ranger` la mide con el error de Brier, que
+compara la probabilidad con lo que pasó. Como los pesos por clase inflan las probabilidades, ese
+error salía distorsionado y daba valores negativos grandes, que no tienen sentido. Con el AUC se mide
+lo que nos interesa: si el modelo sigue ordenando bien los pedidos por riesgo.
+
+**Variables que se reparten la importancia.** Los días de atraso (`r imp3("DIAS_ATRASO")`) y los
+vendedores en el pedido (`r imp3("N_VENDEDORES")`) salen bajos, pero no porque no importen. Esa
+información ya está en otras variables: el atraso, en los días de entrega y en si llegó a tiempo; los
+vendedores, en el número de productos. Al desordenar una, el modelo se apoya en la otra, y por eso
+la caída es pequeña. Es lo mismo que pasó en la logística, donde el Lasso dejó los días de atraso en
+cero.
+
+Los dos modelos coinciden: lo que más explica una reseña negativa es **cómo fue la entrega** y
+**cuántos productos tiene el pedido**. La tabla muestra el porcentaje de reseñas negativas en cada
+grupo, con todos los pedidos:
+
+```{r}
+#| label: tasas-negativas
+
+entregado <- pedidos$ENTREGADO == 1
+dias <- pedidos$DIAS_ENTREGA
+grupos <- list(
+  c("Productos en el pedido", "1"),          pedidos$N_ITEMS == 1,
+  c("Productos en el pedido", "2"),          pedidos$N_ITEMS == 2,
+  c("Productos en el pedido", "3 o más"),    pedidos$N_ITEMS >= 3,
+  c("Vendedores en el pedido", "1"),         pedidos$N_VENDEDORES == 1,
+  c("Vendedores en el pedido", "2 o más"),   pedidos$N_VENDEDORES >= 2,
+  c("Entrega", "A tiempo"),                  entregado & pedidos$A_TIEMPO == "S",
+  c("Entrega", "Tarde"),                     entregado & pedidos$A_TIEMPO == "N",
+  c("Entrega", "No entregado"),              !entregado,
+  c("Días de entrega", "Hasta 14"),          entregado & dias <= 14,
+  c("Días de entrega", "De 15 a 30"),        entregado & dias > 14 & dias <= 30,
+  c("Días de entrega", "Más de 30"),         entregado & dias > 30
+)
+nombres <- grupos[seq(1, length(grupos), 2)]
+filtros <- lapply(grupos[seq(2, length(grupos), 2)], which)
+
+tabla_tasas <- data.frame(
+  Variable = sapply(nombres, `[`, 1),
+  Grupo    = sapply(nombres, `[`, 2),
+  Pedidos  = sapply(filtros, length),
+  Negativas = sapply(filtros, function(f) round(mean(pedidos$resena_negativa[f]) * 100, 1))
+)
+kable(tabla_tasas, row.names = FALSE, format.args = list(decimal.mark = ",", big.mark = " "),
+      col.names = c("Variable", "Grupo", "Pedidos", "% con reseña negativa"))
+
+# Para las recomendaciones
+tasa <- function(f) num(round(mean(pedidos$resena_negativa[which(f)]) * 100))
+a_tiempo <- entregado & pedidos$A_TIEMPO == "S"
 ```
 
 ## Recomendaciones (Josué)
 
-1.
-2.
-3.
+1. **Cumplir el plazo de entrega y avisar apenas haya un atraso.** Es lo que más pesa. Si el pedido
+   llega a tiempo, `r tasa(a_tiempo)` de cada 100 terminan en reseña negativa; si llega tarde, son
+   `r tasa(entregado & pedidos$A_TIEMPO == "N")`, y con más de 30 días de entrega son
+   `r tasa(entregado & dias > 30)`, más de la mitad. Proponemos dar fechas de entrega realistas,
+   revisar las rutas y transportistas que más se atrasan, y escribirle al cliente apenas un pedido pase la fecha
+   prometida, antes de que se queje.
+
+2. **Darle un trato especial a los pedidos con varios productos o vendedores.** Con un producto,
+   `r tasa(pedidos$N_ITEMS == 1)` de cada 100 pedidos terminan mal; con dos productos,
+   `r tasa(pedidos$N_ITEMS == 2)`; y con dos o más vendedores, `r tasa(pedidos$N_VENDEDORES >= 2)`.
+   El riesgo no viene solo del atraso: **aun llegando a tiempo**, los pedidos de varios productos
+   tienen `r tasa(a_tiempo & pedidos$N_ITEMS > 1)` reseñas negativas de cada 100, contra
+   `r tasa(a_tiempo & pedidos$N_ITEMS == 1)` los de un producto. Lo más probable es que lleguen en
+   varios paquetes y el cliente reciba solo una parte. Proponemos consolidar el envío cuando se
+   pueda, avisarle al cliente que el pedido llega en partes y pedirle la reseña cuando haya recibido
+   todo.
+
+3. **Usar el Random Forest como alerta temprana.** Cada pedido entregado recibe una calificación de
+   riesgo, y los que pasan el umbral se atienden primero: una llamada, un seguimiento o un cupón. Con
+   el umbral elegido, el modelo marca `r num(fila_rf$Alertas_por_100)` de cada 100 pedidos y en ese
+   grupo están `r num(round(fila_rf$Recall * 100))` de cada 100 reseñas negativas. Así el equipo de
+   servicio al cliente se concentra en una parte de los pedidos en lugar de revisarlos todos. Hay que
+   tener en cuenta que el modelo usa los días de entrega, que se conocen cuando el pedido llega, así
+   que la alerta sirve en el tiempo que pasa entre la entrega y la reseña, no al momento de la
+   compra.
 
 ## Traducción al negocio (Karol)
 
