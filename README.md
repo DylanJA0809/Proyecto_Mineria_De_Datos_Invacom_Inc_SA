@@ -186,3 +186,28 @@ limpiar, porque la limpieza es parte del ETL.
   SQL\*Loader y la copia local de los datos de Power BI (`.pbi/cache.abf`).
 - Los `.sh`, `.ctl`, `.sql` y `.py` se guardan con saltos de línea LF (lo fuerza el
   `.gitattributes`).
+
+
+## Modelo predictivo (proyecto #3)
+
+Predice si un pedido va a terminar con reseña negativa (1 o 2 estrellas), para que Invacom pueda
+actuar antes de que llegue. Está en `ml/`, hecho en R con Quarto. El detalle está en
+[ml/README.md](ml/README.md).
+
+- **Datos:** `ml/datos/pedidos.csv`, un pedido por fila, sacado de `OLIST_DW`.
+- **Modelos:** regresión logística regularizada y Random Forest, con pesos por clase y validación
+  cruzada de 5 partes.
+- **Documento:** `ml/proyecto3.qmd` junta todo el análisis.
+
+| Parte | Responsable |
+|---|---|
+| Extracción del DW, desbalance y validación cruzada, traducción al negocio | Karol |
+| Nulos, outliers y correlación, regresión logística | Katherine |
+| Codificación, partición y evaluación | Dylan |
+| Target, Random Forest, importancia de variables y recomendaciones | Josué |
+
+Para correrlo:
+
+1. `git pull` y abrir `ml/ml.Rproj` en RStudio.
+2. Instalar los paquetes una vez: `install.packages(c("caret", "glmnet", "ranger", "pROC", "ggplot2", "knitr", "rmarkdown"))`.
+3. Abrir `proyecto3.qmd` y presionar **Render**.

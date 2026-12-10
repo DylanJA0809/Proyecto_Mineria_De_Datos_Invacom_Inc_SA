@@ -25,8 +25,6 @@ execute:
 #| label: setup
 #| include: false
 
-# Paquetes que se usan en todo el documento.
-# Cada integrante agrega aquí los que necesite su sección.
 library(knitr)
 num <- function(x) format(x, decimal.mark = ",", big.mark = " ")
 ```
@@ -37,21 +35,12 @@ num <- function(x) format(x, decimal.mark = ",", big.mark = " ")
 
 ### De dónde salen los datos
 
-Los datos salen del data warehouse `OLIST_DW` que armamos en el proyecto anterior. La consulta
-está en `ml/datos/pedidos.sql` y une la tabla de hechos `FACT_VENTAS` con cuatro dimensiones:
-
-- `DIM_PRODUCTO`: categoría y peso de cada producto.
-- `DIM_CLIENTE`: estado (región de Brasil) donde vive el cliente.
-- `DIM_VENDEDOR`: estado desde donde envía el vendedor.
-- `DIM_FECHA`: mes, día de la semana y si la compra fue en fin de semana.
-
-En `FACT_VENTAS` cada fila es un producto dentro de un pedido. Pero lo que queremos predecir es si
-el **pedido** recibe una reseña mala, así que agrupamos por `order_id` para dejar una sola fila por
-pedido. Al agrupar, los montos se suman (precio, flete, peso), se cuentan los ítems y los
-vendedores, y para la categoría y el estado del vendedor se toma el del primer ítem del pedido.
-
-También dejamos solo los pedidos que tienen reseña (`puntaje_resena is not null`), porque sin
-reseña no hay forma de saber si el cliente quedó contento o no.
+- **Fuente:** data warehouse `OLIST_DW` del proyecto anterior.
+- **Tablas:** `FACT_VENTAS` + `DIM_PRODUCTO` (categoría, peso), `DIM_CLIENTE` (estado),
+  `DIM_VENDEDOR` (estado) y `DIM_FECHA` (mes, día, fin de semana).
+- **Una fila por pedido:** se agrupa por `order_id`. Montos se suman, ítems y vendedores se
+  cuentan, y la categoría y el estado del vendedor se toman del primer ítem.
+- **Solo pedidos con reseña**, porque sin reseña no hay target.
 
 <details>
 <summary>Ver consulta SQL</summary>
@@ -86,8 +75,7 @@ group by f.order_id;
 
 </details>
 
-El resultado se exportó a `ml/datos/pedidos.csv`, que es el archivo que leemos en R. Los campos
-vacíos se leen como `NA`.
+El resultado se exportó a `ml/datos/pedidos.csv`.
 
 ```{r}
 #| label: carga-datos
@@ -103,9 +91,8 @@ pedidos <- read.csv("datos/pedidos.csv", stringsAsFactors = FALSE, na.strings = 
 dim(pedidos)
 ```
 
-El dataset tiene `r format(nrow(pedidos), big.mark = " ")` pedidos y `r ncol(pedidos)` columnas.
-Es una buena cantidad de datos para entrenar los modelos, porque hay suficientes casos de los dos
-tipos (reseñas buenas y malas).
+**`r format(nrow(pedidos), big.mark = " ")` pedidos** y **`r ncol(pedidos)` columnas**, con
+suficientes casos de reseñas buenas y malas.
 
 ### Tipos de dato
 
@@ -116,19 +103,12 @@ tipos (reseñas buenas y malas).
 str(pedidos)
 ```
 
-En resumen, el dataset tiene un identificador (`ORDER_ID`), 7 columnas numéricas (montos,
-peso, conteos y días), 4 categóricas (categoría del producto, estado del pedido y los estados
-del cliente y del vendedor), 3 de tiempo (mes, día de la semana y hora), 2 binarias
-(fin de semana y entrega a tiempo) y `PUNTAJE_RESENA`, que es de donde sale el target.
-
-Hay que tener en cuenta que R lee algunas columnas con un tipo que no es el que les corresponde.
-`MES`, `DIA_SEMANA` y `HORA_COMPRA` quedan como números enteros, pero en realidad son categorías
-de tiempo. `FIN_DE_SEMANA` y `A_TIEMPO` quedan como texto ("S" o "N"), pero son binarias. Esto se
-corrige en la codificación.
+- 1 identificador, 7 numéricas, 4 categóricas, 3 de tiempo, 2 binarias y `PUNTAJE_RESENA` (target).
+- **Tipos que se ajustan en la codificación**
+  - `MES`, `DIA_SEMANA` y `HORA_COMPRA` se leen como números, pero son categorías.
+  - `FIN_DE_SEMANA` y `A_TIEMPO` se leen como texto (S/N), pero son binarias.
 
 ### Cardinalidad
-
-La cardinalidad es la cantidad de valores distintos que tiene cada columna.
 
 ```{r}
 #| label: cardinalidad
@@ -143,19 +123,10 @@ cardinalidad <- cardinalidad[order(cardinalidad$Valores_distintos), ]
 kable(cardinalidad, col.names = c("Columna", "Valores distintos"), row.names = FALSE)
 ```
 
-Lo que más llama la atención:
-
-- `ORDER_ID` tiene un valor distinto por fila, lo que confirma que quedó un pedido por fila. No
-  sirve como predictor y se saca antes de entrenar.
-- `CATEGORIA` tiene 74 valores. Son muchas categorías para convertirlas todas en variables
-  dummy, así que conviene agrupar las menos frecuentes.
-- `ESTADO_CLIENTE` (27) y `ESTADO_VENDEDOR` (23) tienen una cardinalidad media y se pueden
-  usar sin mucho problema.
-- `PRECIO_TOTAL` y `FLETE_TOTAL` tienen miles de valores distintos porque son montos continuos.
-- `A_TIEMPO` debería tener 2 valores (S y N), pero aparecen 3. El tercero es `NA` en los 2087
-  pedidos que nunca se entregaron, que por eso tampoco tienen `DIAS_ENTREGA` ni `DIAS_ATRASO`.
-  En esas dos columnas el conteo también suma uno de más por el `NA`. Este caso se trata en la
-  revisión de nulos.
+- `ORDER_ID`: un valor por fila → no es predictor, se saca.
+- `CATEGORIA`: 74 valores → hay que agrupar las menos frecuentes.
+- `ESTADO_CLIENTE` (27) y `ESTADO_VENDEDOR` (23): cardinalidad media, se usan sin problema.
+- `A_TIEMPO` tiene 3 valores: el tercero es `NA` en los **2087 pedidos no entregados**.
 
 ## Nulos, outliers y correlación (Katherine)
 
@@ -175,38 +146,16 @@ kable(tabla_nulos, row.names = FALSE, format.args = list(decimal.mark = ","),
       col.names = c("Columna", "Nulos", "% del total"))
 ```
 
-Solo cuatro columnas tienen nulos, y casi todos vienen del mismo grupo: **2087 pedidos que no
-tienen fecha de entrega** (cancelados, facturados, en proceso, enviados que no llegaron, etc.). Por
-eso tampoco tienen días de atraso ni dato de si llegaron a tiempo.
-
-Decidimos **no eliminarlos**. El `r num(round(tasa_neg_no_entregados * 100, 1))` % de estos pedidos tiene
-reseña negativa, contra el `r num(round(tasa_neg_entregados * 100, 1))` % de los entregados. Si los
-borramos, el modelo pierde justo el grupo donde más clientes quedan molestos.
-
-Tampoco tiene sentido inventarles un tiempo de entrega, porque en estos pedidos el dato no falta:
-no aplica, ya que el pedido nunca llegó. Por eso usamos el **método del indicador**:
-
-- Creamos la columna `ENTREGADO` (1 si tiene fecha de entrega, 0 si no), que le dice al modelo
-  cuáles son estos pedidos.
-- Pusimos `A_TIEMPO` en "N", porque un pedido que no llegó tampoco llegó a tiempo.
-
-Estos dos cambios se pueden hacer aquí, antes de partir los datos, porque cada pedido se marca solo,
-sin usar información de los demás.
-
-Lo que **no** hacemos aquí es rellenar los días y el peso. Para que el modelo pueda usar esas filas,
-`DIAS_ENTREGA` y `DIAS_ATRASO` se rellenan con la mediana, que es solo un valor neutro (quien marca
-la diferencia es `ENTREGADO`), y los 22 nulos de `PESO_TOTAL_G` con la mediana del peso de su
-categoría, porque el peso depende mucho del tipo de producto. Pero una mediana es una estadística de
-los datos: si la calculáramos con todos los pedidos antes de partir, los pedidos de prueba
-influirían en el entrenamiento (fuga de datos). Por eso ese relleno se hace en la sección de
-codificación y partición, después de separar los conjuntos y con las medianas del entrenamiento.
-
-En esta sección, el análisis de outliers y la correlación usan solo los pedidos entregados, que ya
-tienen los días completos, y omiten los 22 pedidos sin peso donde hace falta.
+- Casi todos los nulos son de **2087 pedidos sin fecha de entrega** (cancelados, en proceso, etc.).
+- **No se eliminan:** `r num(round(tasa_neg_no_entregados * 100, 1))` % tiene reseña negativa,
+  contra `r num(round(tasa_neg_entregados * 100, 1))` % de los entregados.
+- **Método del indicador** (se hace antes de partir, cada pedido se marca solo):
+  - Nueva columna `ENTREGADO` (1 si tiene fecha de entrega, 0 si no).
+  - `A_TIEMPO` = "N", porque si no llegó tampoco llegó a tiempo.
+- **Medianas después de partir**, para evitar fuga de datos: `DIAS_ENTREGA`, `DIAS_ATRASO` y los
+  22 nulos de `PESO_TOTAL_G` (mediana por categoría).
 
 ### Outliers
-
-Los outliers se buscaron solo en los pedidos entregados, para que los días imputados no influyan.
 
 ```{r}
 #| label: tabla-outliers
@@ -225,30 +174,17 @@ kable(tabla_outliers, row.names = FALSE, format.args = list(decimal.mark = ","),
 g_boxplots
 ```
 
-Usamos la regla del IQR (Q1 − 1,5·IQR y Q3 + 1,5·IQR). En precio, flete y peso la aplicamos sobre
-el logaritmo, porque casi todos los pedidos son baratos y livianos y unos pocos son muy grandes. En
-la escala original, entre el 8 % y el 14 % de los pedidos salían como outliers, cuando en realidad
-son pedidos normales que forman la cola de la distribución. En escala logarítmica quedan solo los
-casos de verdad extremos. Los límites de la tabla ya están devueltos a la escala original.
-
-Decidimos **no eliminar los outliers**:
-
-- **Son valores reales, no errores.** Revisamos y no hay precios ni pesos en cero, días de entrega
-  negativos ni atrasos mayores que el tiempo de entrega. Los outliers bajos del flete son envíos
-  gratis (`r num(sum(pedidos$FLETE_TOTAL == 0))` pedidos con flete 0), que también son reales.
-- **Son la señal que buscamos.** De los pedidos con un atraso fuera de lo normal, el
-  `r num(tabla_outliers$Pct_neg_sup[tabla_outliers$Variable == "DIAS_ATRASO"])` % tiene reseña negativa,
-  y de los que tardaron demasiado en llegar, el
-  `r num(tabla_outliers$Pct_neg_sup[tabla_outliers$Variable == "DIAS_ENTREGA"])` %. El promedio de los
-  entregados es `r num(round(tasa_neg_entregados * 100, 1))` %. Si los quitamos, el modelo pierde
-  justo los casos que más necesita aprender.
-- **Cada modelo los maneja distinto.** Random Forest no se ve afectado por valores extremos, porque
-  separa los datos por rangos. En la regresión logística sí pueden pesar, así que para ese modelo se
-  recomienda aplicar `log10(x + 1)` a precio, flete y peso en el escalado, la misma transformación
-  que usamos aquí.
-
-`N_ITEMS` no se analizó con IQR: el `r num(pct_un_item)` % de los pedidos tiene un solo producto, así que
-cualquier pedido con dos o más saldría como outlier.
+- Regla del IQR, solo con pedidos entregados.
+- En precio, flete y peso se aplica sobre el **logaritmo**: en escala original salía entre 8 % y
+  14 % de outliers que en realidad son pedidos normales.
+- **No se eliminan:**
+  - Son valores reales, no errores (flete 0 = envío gratis, `r num(sum(pedidos$FLETE_TOTAL == 0))` pedidos).
+  - Son la señal: atraso extremo →
+    `r num(tabla_outliers$Pct_neg_sup[tabla_outliers$Variable == "DIAS_ATRASO"])` % negativas;
+    entrega muy larga → `r num(tabla_outliers$Pct_neg_sup[tabla_outliers$Variable == "DIAS_ENTREGA"])` %.
+    Promedio: `r num(round(tasa_neg_entregados * 100, 1))` %.
+  - Random Forest no se afecta; en la logística se usa `log10(x + 1)`.
+- `N_ITEMS` no se analiza: el `r num(pct_un_item)` % tiene un solo producto.
 
 ### Correlación y multicolinealidad
 
@@ -260,25 +196,14 @@ cualquier pedido con dos o más saldría como outlier.
 g_correlacion
 ```
 
-Usamos la correlación de **Spearman** y no la de Pearson. Las variables de montos y días están muy
-sesgadas, y Pearson se deja arrastrar por los pocos valores extremos; Spearman trabaja con el orden
-de los valores, así que no le afectan. También la calculamos solo con los pedidos entregados, porque
-en los otros los días son imputados y crearían una relación artificial.
-
-Lo que más se relaciona con una reseña negativa es la entrega: los días de entrega
-(`r num(matriz_cor["DIAS_ENTREGA", "resena_negativa"])`) y los días de atraso
-(`r num(matriz_cor["DIAS_ATRASO", "resena_negativa"])`). A eso se suma que el pedido no se entregue, que
-como vimos en la parte de nulos sube la tasa de reseñas negativas de 12,8 % a 77,5 %. El precio, el
-peso y la hora de compra casi no tienen relación con el target.
-
-Entre las predictoras, las correlaciones más altas son precio con peso
-(`r num(matriz_cor["PRECIO_TOTAL", "PESO_TOTAL_G"])`), flete con peso
-(`r num(matriz_cor["FLETE_TOTAL", "PESO_TOTAL_G"])`) y precio con flete
-(`r num(matriz_cor["PRECIO_TOTAL", "FLETE_TOTAL"])`), lo que tiene sentido: un pedido más grande cuesta
-más y paga más envío. Para confirmar que no hay multicolinealidad calculamos el VIF, que mide qué
-tanto se puede explicar cada variable con todas las demás juntas. El VIF necesita datos completos,
-así que lo calculamos sobre una copia rellenada con medianas solo para este diagnóstico. Esa copia
-no se usa para entrenar, así que no hay fuga:
+- **Spearman** (las variables están sesgadas), solo con pedidos entregados.
+- **Con el target:** días de entrega (`r num(matriz_cor["DIAS_ENTREGA", "resena_negativa"])`) y
+  días de atraso (`r num(matriz_cor["DIAS_ATRASO", "resena_negativa"])`). No entregar sube las
+  negativas de 12,8 % a 77,5 %.
+- **Entre predictoras:** precio–peso (`r num(matriz_cor["PRECIO_TOTAL", "PESO_TOTAL_G"])`),
+  flete–peso (`r num(matriz_cor["FLETE_TOTAL", "PESO_TOTAL_G"])`) y
+  precio–flete (`r num(matriz_cor["PRECIO_TOTAL", "FLETE_TOTAL"])`).
+- **VIF** sobre una copia con medianas, solo para diagnóstico (no se entrena con ella):
 
 ```{r}
 #| label: tabla-vif
@@ -286,8 +211,7 @@ no se usa para entrenar, así que no hay fuga:
 kable(tabla_vif, row.names = FALSE, format.args = list(decimal.mark = ","))
 ```
 
-Todos los valores están entre 1 y `r num(max(tabla_vif$VIF))`, muy por debajo de 5, que es el límite que
-se suele usar. Por eso no hace falta eliminar ninguna variable antes de entrenar los modelos.
+Todos entre 1 y `r num(max(tabla_vif$VIF))`, por debajo de 5 → **no hay multicolinealidad**.
 
 
 ## Codificación, partición y escalado (Dylan)
@@ -299,34 +223,21 @@ se suele usar. Por eso no hace falta eliminar ninguna variable antes de entrenar
 source("scripts/codificacion_particion.R")
 ```
 
-Esta parte deja los datos listos para los dos modelos. El orden importa: primero se hacen los
-cambios que no dependen de los demás pedidos, después se parte en entrenamiento y prueba, y solo
-al final se calcula todo lo que "aprende" de los datos (medianas, categorías frecuentes, media y
-desviación), usando únicamente el entrenamiento. Así ningún pedido de prueba influye en el modelo
-y se evita la fuga de datos.
+**Orden:** cambios por pedido → partición → todo lo que "aprende" de los datos (medianas,
+categorías, media y desviación) solo con el entrenamiento. Así se evita la fuga de datos.
 
 ### Codificación
 
-Se parte de los datos originales, sin ningún nulo rellenado, y se hacen estos cambios:
-
-- **Columnas que salen:** `ORDER_ID` (es un identificador), `PUNTAJE_RESENA` (de ahí sale el
-  target, dejarla sería darle la respuesta al modelo) y `ESTADO_PEDIDO` (coincide con `ENTREGADO`
-  en el 99,99 % de los pedidos y tiene estados con 2 y 6 pedidos que desestabilizan el modelo).
-- **Binarias:** `FIN_DE_SEMANA` y `A_TIEMPO` pasan de S/N a 1/0. Se agrega `ENTREGADO`
-  (1 si tiene fecha de entrega), como se decidió en la parte de nulos.
-- **Factores:** `MES` y `DIA_SEMANA` son categorías, no cantidades (diciembre no es "más" que
-  enero). La hora de compra se agrupa en cuatro franjas: madrugada (0 a 5), mañana (6 a 11),
-  tarde (12 a 17) y noche (18 a 23).
-- **Target:** `resena_negativa` queda como factor, con 1 como la clase que queremos detectar.
-
-No hace falta crear las variables dummy a mano: `glm()` crea una columna 0/1 por cada nivel de un
-factor (menos el de referencia), y Random Forest usa los factores directamente.
+- **Salen:** `ORDER_ID` (identificador), `PUNTAJE_RESENA` (de ahí sale el target) y
+  `ESTADO_PEDIDO` (coincide con `ENTREGADO` en el 99,99 %).
+- **Binarias:** `FIN_DE_SEMANA` y `A_TIEMPO` → 1/0. Se agrega `ENTREGADO`.
+- **Factores:** `MES`, `DIA_SEMANA` y la hora en 4 franjas (madrugada, mañana, tarde, noche).
+- **Target:** `resena_negativa` como factor (1 = clase a detectar).
+- Las dummies las crea `glm()`; Random Forest usa los factores directo.
 
 ### Partición estratificada
 
-Se separa el 80 % para entrenamiento y el 20 % para prueba con `createDataPartition` de `caret`,
-que toma el 80 % de cada clase por separado. La semilla (`set.seed(123)`) hace que la partición
-salga igual cada vez que se corre.
+80 % entrenamiento / 20 % prueba con `createDataPartition` y `set.seed(123)`.
 
 ```{r}
 #| label: tabla-particion
@@ -335,14 +246,9 @@ kable(tabla_particion, row.names = FALSE, format.args = list(decimal.mark = ",",
       col.names = c("Conjunto", "Pedidos", "Reseñas negativas", "% negativas"))
 ```
 
-Los dos conjuntos quedan con la misma proporción de reseñas negativas. Sin estratificar, el
-desbalance (una de cada siete) podría quedar distinto en el test y las métricas no serían
-comparables.
+Los dos conjuntos quedan con la misma proporción de negativas.
 
 ### Nulos: medianas del entrenamiento
-
-Los nulos se rellenan después de partir, con medianas calculadas solo con el entrenamiento, y esos
-mismos valores se usan en los dos conjuntos.
 
 ```{r}
 #| label: tabla-imputacion
@@ -352,15 +258,12 @@ kable(tabla_imputacion, row.names = FALSE,
                     "Rellenados en prueba"))
 ```
 
-En el peso se usa la mediana de la categoría del producto en el entrenamiento. Si una categoría no
-tiene peso en el entrenamiento, se usa la mediana general del entrenamiento.
+Peso: mediana de la categoría (o la general, si la categoría no tiene peso).
 
 ### Categorías poco frecuentes
 
-`CATEGORIA` tiene 74 valores, y `randomForest` acepta como máximo 53 niveles por factor. Además,
-una categoría con muy pocos pedidos da coeficientes inestables en la logística. Los valores que
-tienen menos del 1 % de los pedidos del entrenamiento se agrupan en "otras". La lista sale solo del
-entrenamiento: si en la prueba aparece un valor que no está en esa lista, también pasa a "otras".
+- Menos del 1 % del entrenamiento → "otras" (`randomForest` acepta máximo 53 niveles).
+- Valores nuevos en la prueba → también "otras".
 
 ```{r}
 #| label: tabla-categorias
@@ -370,17 +273,12 @@ kable(tabla_categorias, row.names = FALSE, format.args = list(decimal.mark = ","
                     "% del entrenamiento en «otras»"))
 ```
 
-### Escalado
+### Escalado (solo para la logística)
 
-El escalado es solo para la regresión logística. Random Forest no lo necesita, porque separa los
-datos por rangos y no le importa la escala.
+1. `log10(x + 1)` a precio, flete y peso.
+2. Numéricas estandarizadas con la media y desviación del entrenamiento.
 
-1. A precio, flete y peso se les aplica `log10(x + 1)`, la misma transformación con la que se
-   analizaron los outliers, porque están muy sesgados.
-2. Las variables numéricas se estandarizan (media 0, desviación 1) con la media y la desviación
-   del entrenamiento. Así un coeficiente de la logística se puede comparar con otro.
-
-Las binarias y los factores no se escalan.
+Binarias y factores no se escalan.
 
 ```{r}
 #| label: tabla-escalado
@@ -390,8 +288,6 @@ kable(tabla_escalado, row.names = FALSE, format.args = list(decimal.mark = ","),
                     "Desviación (entrenamiento)"))
 ```
 
-Quedan cuatro conjuntos listos para la Fase II:
-
 | Objeto | Para qué modelo | Contenido |
 |---|---|---|
 | `entrenamiento` / `prueba` | Random Forest | Factores y números en su escala original |
@@ -399,7 +295,7 @@ Quedan cuatro conjuntos listos para la Fase II:
 
 ## Justificación del target (Josué)
 
-**Variable dependiente:** `resena_negativa`. Vale 1 si `PUNTAJE_RESENA` es 1 o 2, y 0 si es de 3 a 5.
+**`resena_negativa`** = 1 si `PUNTAJE_RESENA` es 1 o 2, y 0 si es de 3 a 5.
 
 ```{r}
 #| label: target
@@ -410,26 +306,16 @@ table(pedidos$resena_negativa)
 round(prop.table(table(pedidos$resena_negativa)) * 100, 1)
 ```
 
-De los `r format(nrow(pedidos), big.mark = " ")` pedidos, `r format(sum(pedidos$resena_negativa), big.mark = " ")`
-tienen una reseña negativa (`r format(round(mean(pedidos$resena_negativa) * 100, 1), decimal.mark = ",")` %).
+`r format(sum(pedidos$resena_negativa), big.mark = " ")` de `r format(nrow(pedidos), big.mark = " ")`
+pedidos son negativos (`r format(round(mean(pedidos$resena_negativa) * 100, 1), decimal.mark = ",")` %).
 
-**Por qué importa al negocio.** Un cliente insatisfecho deja una reseña pública que aleja a otros
-compradores, y es menos probable que vuelva a comprar. Si el modelo identifica los pedidos con riesgo
-de terminar mal, la empresa puede intervenir antes de que llegue la reseña: avisar al cliente de un
-atraso, darle un cupón o priorizar el envío.
-
-**Por qué sale de `PUNTAJE_RESENA`.** Es la única columna del DW que mide el resultado para el
-cliente. Las demás (días de entrega, atraso, flete, precio, categoría, estados) son posibles causas,
-así que funcionan como predictoras.
-
-**Por qué es binaria.** Las estrellas son categorías ordenadas, no una cantidad continua: una
-regresión daría valores sin sentido como 3,7 estrellas. Además, la decisión del negocio es de sí o
-no (intervenir o no), y el 3 se toma como neutral, por eso queda del lado positivo.
-
-**El desbalance.** Solo uno de cada siete pedidos es negativo. Un modelo que diga siempre «no» acierta
-el `r format(round(100 - mean(pedidos$resena_negativa) * 100, 1), decimal.mark = ",")` % de las veces sin servir para nada, así que
-el accuracy solo no basta: se miran también el recall, el F1 y el AUC, y la partición entre
-entrenamiento y prueba se hace estratificada para conservar la proporción.
+- **Negocio:** detectar el riesgo antes de la reseña para intervenir (avisar atraso, cupón,
+  priorizar envío).
+- **Por qué `PUNTAJE_RESENA`:** es la única columna que mide el resultado para el cliente.
+- **Por qué binaria:** la decisión es sí o no (intervenir o no). El 3 se toma como neutral.
+- **Desbalance:** 1 de cada 7. Decir siempre "no" acierta el
+  `r format(round(100 - mean(pedidos$resena_negativa) * 100, 1), decimal.mark = ",")` % → se usan
+  recall, F1 y AUC, y partición estratificada.
 
 # Fase II: Modelado
 
@@ -442,17 +328,12 @@ entrenamiento y prueba se hace estratificada para conservar la proporción.
 source("scripts/regresion_logistica.R")
 ```
 
-Este modelo usa los conjuntos `entrenamiento_log` y `prueba_log` que dejó la sección anterior:
-categorías agrupadas, logaritmo en precio, flete y peso, y numéricas estandarizadas con la media y
-la desviación del entrenamiento. Se usa una regresión logística porque es un modelo **interpretable**:
-cada variable tiene un coeficiente que dice si sube o baja el riesgo de reseña negativa, y cuánto.
+- Usa `entrenamiento_log` y `prueba_log`.
+- Es un modelo **interpretable**: cada coeficiente dice si sube o baja el riesgo y cuánto.
 
 ### Pesos por clase
 
-Solo el 14,2 % de los pedidos tiene reseña negativa. Sin ajuste, el modelo aprende que decir
-siempre "no negativa" le da buen resultado. Para evitarlo, cada pedido recibe un peso según su
-clase, calculado con el entrenamiento: total de pedidos / (2 × pedidos de la clase). Así las dos
-clases pesan lo mismo en total.
+Peso = total de pedidos / (2 × pedidos de la clase), con el entrenamiento.
 
 ```{r}
 #| label: tabla-pesos
@@ -460,22 +341,14 @@ clases pesan lo mismo en total.
 kable(tabla_pesos, row.names = FALSE, format.args = list(decimal.mark = ",", big.mark = " "))
 ```
 
-Un error en un pedido negativo cuenta `r num(round(peso_neg / peso_noneg, 1))` veces más que uno en
-un pedido no negativo.
+Un error en una negativa cuenta **`r num(round(peso_neg / peso_noneg, 1))` veces más**.
 
 ### Regularización y ajuste de hiperparámetros
 
-Usamos `glmnet`, que es una regresión logística con **regularización**: le pone un freno a los
-coeficientes para que el modelo no se ajuste de más al entrenamiento. Tiene dos hiperparámetros:
-
-- **alpha**, el tipo de freno. Con 0 (Ridge) todos los coeficientes se encogen; con 1 (Lasso) los
-  menos útiles pueden quedar en cero, o sea, el modelo elimina variables; los valores intermedios
-  mezclan los dos.
-- **lambda**, la fuerza del freno. Mientras más grande, más pequeños quedan los coeficientes.
-
-Con `caret` probamos 5 valores de alpha y 20 de lambda (100 combinaciones), cada una con validación
-cruzada de 5 partes sobre el entrenamiento. Elegimos la combinación con mejor AUC, que no depende
-del umbral y funciona bien con clases desbalanceadas. El conjunto de prueba no se usa en este paso.
+- **`glmnet`:** logística con un freno a los coeficientes para no sobreajustar.
+  - **alpha:** 0 = Ridge (encoge todo), 1 = Lasso (puede dejar variables en cero).
+  - **lambda:** la fuerza del freno.
+- 5 alpha × 20 lambda = 100 combinaciones, validación cruzada de 5 partes, métrica **AUC**.
 
 ```{r}
 #| label: tuning-logistica
@@ -485,19 +358,10 @@ del umbral y funciona bien con clases desbalanceadas. El conjunto de prueba no s
 g_tuning_logistica
 ```
 
-La mejor combinación fue **alpha = `r num(mejor_logistica$alpha)`** y
-**lambda = `r num(signif(mejor_logistica$lambda, 2))`**, con un AUC de
-`r num(round(auc_cv_logistica, 3))` en la validación cruzada.
-
-**Cómo leer el gráfico.** Cada línea es un tipo de regularización (alpha) y el eje horizontal es la
-fuerza del freno (lambda). Mientras más arriba, mejor predice el modelo. A la izquierda, con poco
-freno, todas las líneas están juntas cerca de 0,78: el tipo de freno casi no importa. A la derecha,
-con mucho freno, las líneas bajan porque el modelo pierde información; el Lasso es el que más cae,
-porque empieza a eliminar variables útiles. El punto elegido está justo antes de esa caída.
-
-Elegir el Lasso tiene una ventaja extra: el modelo dejó en cero `r n_coef_cero` de los
-`r n_coef_total` coeficientes, o sea, eliminó solo las variables que no aportaban. Queda un modelo
-más simple y fácil de explicar, con el mismo AUC.
+- **Mejor:** alpha = `r num(mejor_logistica$alpha)`, lambda = `r num(signif(mejor_logistica$lambda, 2))`,
+  AUC = `r num(round(auc_cv_logistica, 3))`.
+- Poco freno: todas las líneas cerca de 0,78. Mucho freno: bajan, y el Lasso cae más.
+- El Lasso dejó en cero `r n_coef_cero` de `r n_coef_total` coeficientes → modelo más simple.
 
 ### Interpretación de los coeficientes
 
@@ -509,12 +373,8 @@ más simple y fácil de explicar, con el mismo AUC.
 g_coeficientes
 ```
 
-El gráfico muestra el **odds ratio** de cada variable: cuántas veces se multiplican las
-probabilidades de una reseña negativa. Más de 1 (rojo) sube el riesgo y menos de 1 (azul) lo baja.
-Por ejemplo, ×0,5 es la mitad del riesgo y ×1,5 es un 50 % más. En las numéricas, "+1 desv." es el
-efecto de subir una desviación estándar. En las categorías, la comparación es contra la categoría
-de referencia: categoría "auto", estado del cliente "BA", estado del vendedor "MG", mes 1, día 1 y
-franja "Madrugada".
+- **Odds ratio** > 1 (rojo) sube el riesgo; < 1 (azul) lo baja.
+- Referencias: categoría "auto", cliente "BA", vendedor "MG", mes 1, día 1, franja "Madrugada".
 
 ```{r}
 #| label: tabla-coeficientes
@@ -524,23 +384,12 @@ kable(head(tabla_coeficientes[, c("Descripcion", "Coeficiente", "Odds_ratio")], 
       col.names = c("Variable", "Coeficiente", "Odds ratio"))
 ```
 
-Lo más importante es la entrega, igual que en el análisis de correlación:
-
-- **Llegar a tiempo** es lo que más protege: multiplica las probabilidades de una reseña negativa
-  por `r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "A_TIEMPO"])`, o sea,
-  las baja en un `r num(round((1 - tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "A_TIEMPO"]) * 100))` %.
-- **Que el pedido se entregue** también: las multiplica por
-  `r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "ENTREGADO"])`.
-- **Cada desviación estándar más de días de entrega** las multiplica por
-  `r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "DIAS_ENTREGA"])`.
-- **Los pedidos con más productos o más vendedores** tienen más riesgo, probablemente porque
-  llegan en varios paquetes y es más fácil que algo falle.
-
-`DIAS_ATRASO` quedó en cero. No es que el atraso no importe: el Lasso lo eliminó porque esa
-información ya la tienen `A_TIEMPO` y `DIAS_ENTREGA`, y con eso le basta.
-
-Las probabilidades del modelo sobre el conjunto de prueba quedan en `prob_logistica_prueba`. La
-matriz de confusión, la curva ROC y la comparación con Random Forest se hacen en la evaluación.
+- **Llegar a tiempo:** ×`r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "A_TIEMPO"])`
+  (`r num(round((1 - tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "A_TIEMPO"]) * 100))` % menos).
+- **Entregado:** ×`r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "ENTREGADO"])`.
+- **+1 desv. de días de entrega:** ×`r num(tabla_coeficientes$Odds_ratio[tabla_coeficientes$Variable == "DIAS_ENTREGA"])`.
+- **Más productos o vendedores:** más riesgo.
+- `DIAS_ATRASO` quedó en cero: esa información ya está en `A_TIEMPO` y `DIAS_ENTREGA`.
 
 
 ## Random Forest (Josué)
@@ -552,48 +401,24 @@ matriz de confusión, la curva ROC y la comparación con Random Forest se hacen 
 source("scripts/random_forest.R")
 ```
 
-Un Random Forest es un conjunto de muchos árboles de decisión. Cada árbol se entrena con una muestra
-al azar de los pedidos, y en cada corte solo puede elegir entre unas pocas variables, también al
-azar. Así los árboles salen distintos entre sí, y al promediar sus votos se cancelan los errores de
-cada uno. La probabilidad de reseña negativa de un pedido es la proporción de árboles que votan por
-"negativa".
-
-Lo elegimos como segundo modelo porque es muy distinto a la logística:
-
-- **Capta relaciones no lineales e interacciones** sin que haya que escribirlas. Por ejemplo, que
-  unos días de atraso pesen distinto según el estado del cliente.
-- **Un solo árbol se aprende el entrenamiento de memoria**; al promediar cientos de árboles, eso se
-  corrige.
-- **Da la importancia de cada variable**, que se usa en la Fase IV.
-
-Usa los conjuntos `entrenamiento` y `prueba` **sin escalar**. Un árbol solo pregunta "¿es mayor o
-menor que X?", así que la escala no cambia nada, y tampoco el logaritmo. Las categorías entran tal
-cual, sin variables dummy: con un target binario, `ranger` ordena los niveles de cada categoría
-según su tasa de reseñas negativas y corta sobre ese orden.
+- **Qué es:** muchos árboles, cada uno con una muestra al azar y pocas variables por corte. Se
+  promedian sus votos.
+- **Por qué:** capta relaciones no lineales, corrige el sobreajuste de un solo árbol y da la
+  importancia de las variables.
+- Usa `entrenamiento` y `prueba` **sin escalar**, con las categorías tal cual.
 
 ### Mismas condiciones que la logística
 
-Para que la comparación sea justa, el Random Forest se ajusta igual que la regresión logística:
-
-- **Los mismos pesos por clase:** un error en un pedido negativo cuenta
-  `r num(round(peso_neg_rf / peso_noneg_rf, 1))` veces más que uno en un pedido no negativo.
-- **La misma validación cruzada** de 5 partes sobre el entrenamiento.
-- **La misma métrica para elegir:** el AUC.
+- Mismos pesos por clase (`r num(round(peso_neg_rf / peso_noneg_rf, 1))` veces).
+- Misma validación cruzada de 5 partes.
+- Misma métrica: AUC.
 
 ### Ajuste de hiperparámetros
 
-Ajustamos dos hiperparámetros:
-
-- **mtry:** cuántas variables puede mirar cada corte. Con pocas, los árboles salen más distintos
-  entre sí; con muchas, se parecen más.
-- **min.node.size:** cuántos pedidos debe tener como mínimo cada hoja del árbol. Con hojas
-  pequeñas, el árbol baja hasta casos muy particulares y puede memorizar el entrenamiento; con hojas
-  grandes, el árbol es más simple.
-
-El número de árboles se dejó fijo en `r n_arboles_rf`. Probamos
-`r nrow(resultados_rf_cv)` combinaciones (`r length(unique(resultados_rf_cv$mtry))` valores de mtry por
-`r length(unique(resultados_rf_cv$min.node.size))` de min.node.size), cada una con validación cruzada de 5
-partes.
+- **mtry:** variables que mira cada corte.
+- **min.node.size:** mínimo de pedidos por hoja.
+- `r n_arboles_rf` árboles fijos; `r nrow(resultados_rf_cv)` combinaciones
+  (`r length(unique(resultados_rf_cv$mtry))` mtry × `r length(unique(resultados_rf_cv$min.node.size))` min.node.size).
 
 ```{r}
 #| label: tuning-rf
@@ -603,20 +428,13 @@ partes.
 g_tuning_rf
 ```
 
-La mejor combinación fue **mtry = `r mejor_rf$mtry`** y
-**min.node.size = `r num(mejor_rf$min.node.size)`**, con un AUC de `r num(round(auc_cv_rf, 3))` en
-la validación cruzada. La logística tuvo `r num(round(auc_cv_logistica, 3))` con el mismo método.
-
-El gráfico muestra que las hojas pequeñas son las peores: con 10 pedidos por hoja, el AUC baja a
-medida que sube mtry, porque los árboles memorizan el entrenamiento. Desde 200 pedidos por hoja y
-con mtry de 4 o más, las curvas quedan casi planas: entre la mejor y la peor de esas combinaciones
-hay `r num(round(diff(range(resultados_rf_cv$ROC[resultados_rf_cv$min.node.size >= 200 & resultados_rf_cv$mtry >= 4])), 3))`
-de AUC, así que cualquiera daría un modelo casi igual.
-
-Las probabilidades del modelo sobre el conjunto de prueba quedan en `prob_rf_prueba`. Igual que en
-la logística, los pesos por clase las suben: sirven para ordenar los pedidos por riesgo y para
-elegir un umbral, pero no son la probabilidad real de una reseña negativa. La matriz de confusión,
-la curva ROC y la comparación se hacen en la evaluación.
+- **Mejor:** mtry = `r mejor_rf$mtry`, min.node.size = `r num(mejor_rf$min.node.size)`,
+  AUC = `r num(round(auc_cv_rf, 3))` (logística: `r num(round(auc_cv_logistica, 3))`).
+- Hojas de 10: las peores, memorizan el entrenamiento.
+- Desde 200 por hoja y mtry ≥ 4: casi planas (diferencia de
+  `r num(round(diff(range(resultados_rf_cv$ROC[resultados_rf_cv$min.node.size >= 200 & resultados_rf_cv$mtry >= 4])), 3))`).
+- Las probabilidades (`prob_rf_prueba`) están infladas por los pesos: sirven para ordenar, no
+  como probabilidad real.
 
 ## Desbalance y validación cruzada (Karol)
 
@@ -627,27 +445,15 @@ la curva ROC y la comparación se hacen en la evaluación.
 source("scripts/desbalance_validacion.R")
 ```
 
-Solo el 14,2 % de los pedidos tiene reseña negativa. Con un desbalance así, un modelo puede quedar
-bien en números sin servir de nada: si dice siempre "no negativa", acierta el 86 % de las veces y no
-detecta ni un cliente molesto. En esta sección revisamos tres cosas de los dos modelos: cómo manejar
-ese desbalance, si los modelos están memorizando el entrenamiento y a partir de qué valor conviene
-marcar un pedido como riesgoso.
-
-Todo se hace con validación cruzada de 5 partes sobre el entrenamiento
-(`trainControl(method = "cv", number = 5)`). Usamos **las mismas 5 partes** para los dos modelos y
-las dos estrategias, para que la comparación sea justa, y cada modelo usa los hiperparámetros que ya
-se eligieron en su sección. La prueba no se usa en nada de esto.
+- Solo 14,2 % negativas: decir siempre "no" acierta el 86 % sin detectar nada.
+- Validación cruzada de 5 partes, **las mismas partes** para los dos modelos y las dos estrategias.
+- La prueba no se usa aquí.
 
 ### Pesos por clase contra submuestreo
 
-Hay dos formas comunes de que el modelo no ignore las reseñas negativas:
-
-- **Pesos por clase:** se usan todos los pedidos, pero equivocarse con una negativa cuesta unas 6
-  veces más. Es lo que usaron los dos modelos.
-- **Submuestreo** (`sampling = "down"`): en cada parte se descartan al azar pedidos no negativos
-  hasta que queden tantos como negativos. Cada modelo entrena con unos
-  `r num(n_sub_parte)` pedidos en lugar de `r num(n_train_parte)`. El descarte se hace solo dentro
-  del entrenamiento de cada parte, así que la validación conserva la proporción real.
+- **Pesos por clase:** todos los pedidos; una negativa cuesta unas 6 veces más.
+- **Submuestreo:** se descartan no negativas hasta igualar; entrena con
+  `r num(n_sub_parte)` pedidos en lugar de `r num(n_train_parte)`.
 
 ```{r}
 #| label: tabla-desbalance
@@ -659,16 +465,10 @@ kable(tabla_cv[, c("Modelo", "Estrategia", "AUC_val", "AUC_val_de", "Recall_05",
                     "Recall (umbral 0,5)", "Precisión (umbral 0,5)", "F1 (umbral 0,5)"))
 ```
 
-Las dos estrategias dan prácticamente lo mismo: en los dos modelos la diferencia de AUC es de
-`r num(max(abs(tapply(tabla_cv$AUC_val, tabla_cv$Modelo, diff))))` o menos, más pequeña que lo que
-varía el AUC de una parte a otra. Por eso nos quedamos con los **pesos por clase**. Si dan el mismo
-resultado, es mejor la opción que usa todos los pedidos y no bota la mayoría de los datos.
+Diferencia de AUC de `r num(max(abs(tapply(tabla_cv$AUC_val, tabla_cv$Modelo, diff))))` o menos →
+nos quedamos con **pesos por clase**, porque usa todos los datos.
 
 ### Entrenamiento contra validación (sobreajuste)
-
-Para saber si un modelo aprendió patrones reales o solo memorizó, comparamos en cada una de las 5
-partes qué tan bien le va con los pedidos con que aprendió (entrenamiento) y con los que no vio
-(validación). Si la diferencia es grande, el modelo está sobreajustado.
 
 ```{r}
 #| label: tabla-sobreajuste
@@ -686,31 +486,22 @@ kable(tabla_cv[, c("Modelo", "Estrategia", "AUC_train", "AUC_val", "Diferencia")
 g_sobreajuste
 ```
 
-- **Regresión logística:** entrenamiento y validación quedan casi pegados (diferencia de
-  `r num(tabla_cv$Diferencia[tabla_cv$Modelo == "Regresión logística" & tabla_cv$Estrategia == "Pesos por clase"])`).
-  No hay sobreajuste. Tiene sentido, porque es un modelo simple y además está regularizado.
-- **Random Forest:** le va mejor con el entrenamiento
-  (`r num(tabla_cv$AUC_train[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`)
-  que con la validación
-  (`r num(tabla_cv$AUC_val[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`).
-  Esto es normal en un bosque: cada árbol ve sus propios pedidos de entrenamiento, así que siempre
-  los predice mejor. Lo importante es que el sobreajuste es **moderado y estable**: la validación
-  casi no cambia entre partes (desviación de
-  `r num(tabla_cv$AUC_val_de[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`)
-  y sigue siendo un poco mejor que la de la logística. Josué ya lo controló al elegir hojas grandes
-  (`r num(mejor_rf$min.node.size)` pedidos como mínimo), que fue lo que mejor validó.
+- **Logística:** diferencia de
+  `r num(tabla_cv$Diferencia[tabla_cv$Modelo == "Regresión logística" & tabla_cv$Estrategia == "Pesos por clase"])`
+  → sin sobreajuste.
+- **Random Forest:** entrenamiento
+  `r num(tabla_cv$AUC_train[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`
+  vs. validación
+  `r num(tabla_cv$AUC_val[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`.
+  Sobreajuste **moderado y estable** (desv.
+  `r num(tabla_cv$AUC_val_de[tabla_cv$Modelo == "Random Forest" & tabla_cv$Estrategia == "Pesos por clase"])`),
+  controlado con hojas de `r num(mejor_rf$min.node.size)` pedidos.
 
 ### Umbral de decisión
 
-El modelo da un valor entre 0 y 1 para cada pedido, y el umbral decide a partir de cuánto lo
-marcamos como "reseña negativa". Ahí hay un intercambio:
-
-- Con un **umbral bajo**, detectamos más clientes molestos (más **recall**), pero también marcamos
-  más pedidos que al final no tenían problema (menos **precisión**).
-- Con un **umbral alto** pasa lo contrario: menos falsas alarmas, pero se nos escapan más clientes.
-
-Para elegirlo usamos la predicción de validación de cada pedido del entrenamiento, o sea, la que hizo
-el modelo que no lo había visto.
+- **Umbral bajo:** más recall, menos precisión.
+- **Umbral alto:** menos falsas alarmas, pero se escapan más clientes.
+- Se elige con las predicciones de validación.
 
 ```{r}
 #| label: grafico-umbral
@@ -728,22 +519,13 @@ kable(tabla_umbrales, row.names = FALSE, format.args = list(decimal.mark = ","),
                     "Alertas por cada 100 pedidos"))
 ```
 
-Elegimos el umbral con mayor **F2**, una medida que le da el doble de importancia al recall que a la
-precisión. Lo hicimos así porque para Invacom los dos errores no cuestan lo mismo. Una falsa alarma
-cuesta un correo, un cupón o adelantar un envío. Un cliente molesto que no detectamos deja una reseña
-mala que ven otros compradores y probablemente no vuelve a comprar.
-
-Con este criterio, la logística usa un umbral de `r num(umbral_logistica)` y el Random Forest uno de
-`r num(umbral_rf)`. Así detectamos cerca de
-`r num(round(min(umbrales_elegidos$Recall) * 100))` a `r num(round(max(umbrales_elegidos$Recall) * 100))`
-de cada 100 reseñas negativas, contra unas 48 si usáramos el F1. A cambio, de cada 3 pedidos que
-marcamos, más o menos uno termina en reseña negativa. Si la empresa prefiere menos alertas, puede
-subir el umbral hacia el del F1; la tabla muestra las dos opciones.
-
-Estos umbrales están en la escala de las probabilidades con pesos, que salen más altas que el riesgo
-real. Por eso sirven para decidir qué pedidos marcar, pero no se deben leer como "40 % de
-probabilidad". En la evaluación se aplican al conjunto de prueba, que es donde se mide el resultado
-final.
+- **Criterio F2** (el recall vale el doble): una falsa alarma cuesta un cupón; un cliente no
+  detectado cuesta una reseña mala.
+- Umbrales: logística `r num(umbral_logistica)`, Random Forest `r num(umbral_rf)`.
+- Detectan `r num(round(min(umbrales_elegidos$Recall) * 100))` a
+  `r num(round(max(umbrales_elegidos$Recall) * 100))` de cada 100 negativas (unas 48 con F1).
+- Más o menos 1 de cada 3 alertas termina en reseña negativa.
+- Están en escala con pesos: no se leen como probabilidad real.
 
 # Fase III: Evaluación (Dylan)
 
@@ -754,11 +536,11 @@ final.
 source("scripts/evaluacion.R")
 ```
 
-Aquí se mide el resultado final de los dos modelos sobre el **conjunto de prueba**:
-`r num(length(real))` pedidos que ningún modelo vio al entrenar ni al elegir hiperparámetros,
-estrategia o umbral. Cada modelo usa el umbral que se eligió con la validación cruzada
-(`r format(umbral_logistica, nsmall = 2, decimal.mark = ",")` la logística y `r format(umbral_rf, nsmall = 2, decimal.mark = ",")` el Random Forest). Con la prueba no se
-elige nada: solo se mide.
+- **`r num(length(real))` pedidos de prueba** que ningún modelo vio.
+- Umbrales de la validación cruzada:
+  `r format(umbral_logistica, nsmall = 2, decimal.mark = ",")` (logística) y
+  `r format(umbral_rf, nsmall = 2, decimal.mark = ",")` (Random Forest).
+- Con la prueba no se elige nada, solo se mide.
 
 ## Matriz de confusión
 
@@ -770,21 +552,16 @@ elige nada: solo se mide.
 g_matrices
 ```
 
-Cada matriz reparte los pedidos de prueba en cuatro casos, según lo que predijo el modelo y la
-reseña que dejó el cliente:
+- **Detectada:** se puede intervenir a tiempo.
+- **Falsa alarma:** cuesta poco.
+- **Se escapó:** el error más caro.
+- **Bien descartada:** sin problema.
 
-- **Detectada:** el modelo marcó el pedido y el cliente sí dejó una reseña negativa. Es donde la
-  empresa puede intervenir a tiempo.
-- **Falsa alarma:** el modelo marcó el pedido, pero el cliente quedó bien. Cuesta poco: un correo o
-  un cupón de más.
-- **Se escapó:** el cliente dejó una reseña negativa y el modelo no lo vio venir. Es el error más
-  caro.
-- **Bien descartada:** el modelo no lo marcó y el cliente quedó bien.
-
-De las `r num(sum(real == "negativa"))` reseñas negativas de la prueba, la logística detecta
-`r num(mat_rl$Pedidos[1])` y el Random Forest `r num(mat_rf$Pedidos[1])`. La logística detecta
-`r num(mat_rl$Pedidos[1] - mat_rf$Pedidos[1])` más, pero da `r num(mat_rl$Pedidos[2] - mat_rf$Pedidos[2])`
-falsas alarmas más (`r num(mat_rl$Pedidos[2])` contra `r num(mat_rf$Pedidos[2])`).
+De `r num(sum(real == "negativa"))` negativas: logística detecta `r num(mat_rl$Pedidos[1])` y
+Random Forest `r num(mat_rf$Pedidos[1])`. La logística detecta
+`r num(mat_rl$Pedidos[1] - mat_rf$Pedidos[1])` más, pero con
+`r num(mat_rl$Pedidos[2] - mat_rf$Pedidos[2])` falsas alarmas más
+(`r num(mat_rl$Pedidos[2])` vs. `r num(mat_rf$Pedidos[2])`).
 
 ## Curva ROC y AUC
 
@@ -796,28 +573,14 @@ falsas alarmas más (`r num(mat_rl$Pedidos[2])` contra `r num(mat_rf$Pedidos[2])
 g_roc
 ```
 
-La curva ROC muestra todos los umbrales posibles a la vez: para cada uno, qué porcentaje de las
-negativas se detecta (eje vertical) y qué porcentaje de los pedidos buenos se marca por error (eje
-horizontal). Un modelo que adivina al azar queda sobre la diagonal; mientras más se acerca la curva
-a la esquina de arriba a la izquierda, mejor.
-
-El **AUC** resume la curva en un número: es la probabilidad de que el modelo le dé más riesgo a un
-pedido con reseña negativa que a uno sin ella, tomados al azar. Vale 0,5 si adivina y 1 si acierta
-siempre.
-
+- **AUC:** probabilidad de darle más riesgo a una negativa que a una no negativa. 0,5 = azar, 1 = perfecto.
 - Logística: **AUC = `r num(round(as.numeric(auc(roc_logistica)), 3))`**
   (IC 95 %: `r format(round(ic_auc_logistica[1], 3), nsmall = 3, decimal.mark = ",")` a `r format(round(ic_auc_logistica[3], 3), nsmall = 3, decimal.mark = ",")`).
 - Random Forest: **AUC = `r num(round(as.numeric(auc(roc_rf)), 3))`**
   (IC 95 %: `r format(round(ic_auc_rf[1], 3), nsmall = 3, decimal.mark = ",")` a `r format(round(ic_auc_rf[3], 3), nsmall = 3, decimal.mark = ",")`).
-
-Las dos curvas van casi juntas, con el Random Forest un poco por encima en casi todo el recorrido.
-Para saber si esa diferencia es real o casualidad usamos la **prueba de DeLong**, que compara dos
-curvas ROC medidas sobre los mismos pedidos. Da un valor p de
-`r num(signif(prueba_delong$p.value, 2))`, menor que 0,05: la diferencia es pequeña pero real.
-
-No usamos el umbral "óptimo" que calcula `pROC` sobre esta curva. Elegirlo con la prueba sería
-ajustar el modelo a los datos con que lo evaluamos. Los puntos marcados son los umbrales que ya
-venían de la validación cruzada.
+- **Prueba de DeLong:** p = `r num(signif(prueba_delong$p.value, 2))` < 0,05 → diferencia pequeña
+  pero real.
+- Los puntos marcados son los umbrales de la validación cruzada, no el "óptimo" de `pROC`.
 
 ## Tabla comparativa de modelos
 
@@ -833,48 +596,32 @@ options(opciones)
 tabla_kable
 ```
 
-**El AUC de la prueba casi no baja respecto al de la validación cruzada**
-(`r num(fila_rl$AUC_cv)` → `r num(fila_rl$AUC_prueba)` en la logística y
-`r num(fila_rf$AUC_cv)` → `r num(fila_rf$AUC_prueba)` en el Random Forest). Los dos modelos
-funcionan igual con pedidos nuevos que con los que conocían: no hay sobreajuste.
-
-**El accuracy engaña.** La última fila es un "modelo" que dice siempre "no negativa". Acierta el
-`r num(round(referencia$Accuracy * 100, 1))` % de las veces, más que los dos modelos, pero no detecta
-ni una reseña negativa. Con clases desbalanceadas el accuracy premia ignorar a la clase pequeña, por
-eso no lo usamos para elegir. Los modelos bajan el accuracy a propósito: aceptan más falsas
-alarmas para detectar a la mayoría de los clientes molestos.
+- **Sin sobreajuste:** el AUC casi no baja de validación a prueba
+  (`r num(fila_rl$AUC_cv)` → `r num(fila_rl$AUC_prueba)` logística;
+  `r num(fila_rf$AUC_cv)` → `r num(fila_rf$AUC_prueba)` Random Forest).
+- **El accuracy engaña:** decir siempre "no" acierta el
+  `r num(round(referencia$Accuracy * 100, 1))` %, pero no detecta ninguna negativa.
 
 ### Elección del mejor modelo
 
-Usamos la misma regla de todo el proyecto: primero el **AUC**, que no depende del umbral, y si
-empatan, el **F2**, el criterio de negocio con el que se eligieron los umbrales.
+Regla: primero **AUC**; si empatan, **F2**.
 
-**El mejor modelo es el `r modelo_elegido`:**
+**Mejor modelo: `r modelo_elegido`**
 
-- Tiene mayor AUC (`r num(fila_rf$AUC_prueba)` contra `r num(fila_rl$AUC_prueba)`), y la prueba de
-  DeLong confirma que la diferencia no es casualidad.
-- También gana en F2 (`r num(fila_rf$F2)` contra `r num(fila_rl$F2)`), F1, precisión y accuracy.
-- Con el umbral elegido detecta `r num(round(fila_rf$Recall * 100))` de cada 100 reseñas negativas y
-  marca `r num(fila_rf$Alertas_por_100)` de cada 100 pedidos. De cada 100 pedidos que marca,
-  `r num(round(fila_rf$Precision * 100))` terminan en reseña negativa, contra
-  `r num(round(fila_rl$Precision * 100))` de la logística.
-
-La logística detecta un poco más (`r num(round(fila_rl$Recall * 100))` de cada 100), pero porque usa
-un umbral más bajo y marca más pedidos (`r num(fila_rl$Alertas_por_100)` de cada 100). La diferencia
-entre los dos es pequeña, así que la logística sigue siendo útil como apoyo: sus coeficientes
-explican de forma directa qué sube y qué baja el riesgo, y eso se usa en la interpretación.
+- Mayor AUC (`r num(fila_rf$AUC_prueba)` vs. `r num(fila_rl$AUC_prueba)`), confirmado con DeLong.
+- Gana en F2 (`r num(fila_rf$F2)` vs. `r num(fila_rl$F2)`), F1, precisión y accuracy.
+- Detecta `r num(round(fila_rf$Recall * 100))` de cada 100 negativas y marca
+  `r num(fila_rf$Alertas_por_100)` de cada 100 pedidos.
+- De cada 100 marcados, `r num(round(fila_rf$Precision * 100))` son negativas (logística:
+  `r num(round(fila_rl$Precision * 100))`).
+- La logística detecta un poco más (`r num(round(fila_rl$Recall * 100))`/100) pero marca más
+  (`r num(fila_rl$Alertas_por_100)`/100). Se queda como apoyo para explicar el riesgo.
 
 # Fase IV: Interpretación
 
 ## Importancia de variables (Josué)
 
-Como el mejor modelo fue el Random Forest, usamos su importancia de variables para saber qué es lo
-que más pesa en una reseña negativa.
-
-**Cómo se mide.** Tomamos el conjunto de prueba y desordenamos al azar una sola columna, por ejemplo
-los días de entrega, dejando las demás igual. Después volvemos a calcular el AUC. Si el AUC cae
-mucho, el modelo dependía de esa variable; si casi no cambia, no la usaba. Lo repetimos 5 veces por
-variable y promediamos.
+**Cómo se mide:** en la prueba se desordena una columna y se mide cuánto cae el AUC (5 repeticiones).
 
 ```{r}
 #| label: importancia
@@ -887,35 +634,16 @@ imp3 <- function(v) format(round(imp[[v]], 3), nsmall = 3, decimal.mark = ",")
 g_importancia
 ```
 
-**Cómo leer el gráfico.** Cada barra es cuánto baja el AUC al desordenar esa variable. Mientras más
-larga, más la necesita el modelo. Las variables con 0 no aportan nada: el modelo predice igual sin
-ellas.
+- **Las tres que más pesan:** productos en el pedido (`r imp3("N_ITEMS")`), días de entrega
+  (`r imp3("DIAS_ENTREGA")`) y llegó a tiempo (`r imp3("A_TIEMPO")`).
+- Le sigue la categoría (`r imp3("CATEGORIA")`). El resto, menos de 0,01.
+- Cuándo se compró (mes, día, franja) casi no importa.
+- Días de atraso (`r imp3("DIAS_ATRASO")`) y vendedores (`r imp3("N_VENDEDORES")`) salen bajos
+  porque su información ya está en otras variables.
+- No usamos la importancia de `ranger`: usa el error de Brier, que los pesos distorsionan.
 
-Tres variables concentran casi todo:
-
-- **Productos en el pedido** (`r imp3("N_ITEMS")`).
-- **Días de entrega** (`r imp3("DIAS_ENTREGA")`).
-- **Llegó a tiempo** (`r imp3("A_TIEMPO")`).
-
-Les sigue la **categoría del producto** (`r imp3("CATEGORIA")`). El resto baja el AUC menos de 0,01,
-así que su aporte es muy pequeño. Cuándo se compró (mes, día, franja horaria) prácticamente no
-importa.
-
-**Por qué no usamos la importancia que trae `ranger`.** `ranger` la mide con el error de Brier, que
-compara la probabilidad con lo que pasó. Como los pesos por clase inflan las probabilidades, ese
-error salía distorsionado y daba valores negativos grandes, que no tienen sentido. Con el AUC se mide
-lo que nos interesa: si el modelo sigue ordenando bien los pedidos por riesgo.
-
-**Variables que se reparten la importancia.** Los días de atraso (`r imp3("DIAS_ATRASO")`) y los
-vendedores en el pedido (`r imp3("N_VENDEDORES")`) salen bajos, pero no porque no importen. Esa
-información ya está en otras variables: el atraso, en los días de entrega y en si llegó a tiempo; los
-vendedores, en el número de productos. Al desordenar una, el modelo se apoya en la otra, y por eso
-la caída es pequeña. Es lo mismo que pasó en la logística, donde el Lasso dejó los días de atraso en
-cero.
-
-Los dos modelos coinciden: lo que más explica una reseña negativa es **cómo fue la entrega** y
-**cuántos productos tiene el pedido**. La tabla muestra el porcentaje de reseñas negativas en cada
-grupo, con todos los pedidos:
+**Conclusión:** lo que más explica una reseña negativa es **cómo fue la entrega** y **cuántos
+productos tiene el pedido**.
 
 ```{r}
 #| label: tasas-negativas
@@ -954,32 +682,35 @@ a_tiempo <- entregado & pedidos$A_TIEMPO == "S"
 
 ## Recomendaciones (Josué)
 
-1. **Cumplir el plazo de entrega y avisar apenas haya un atraso.** Es lo que más pesa. Si el pedido
-   llega a tiempo, `r tasa(a_tiempo)` de cada 100 terminan en reseña negativa; si llega tarde, son
-   `r tasa(entregado & pedidos$A_TIEMPO == "N")`, y con más de 30 días de entrega son
-   `r tasa(entregado & dias > 30)`, más de la mitad. Proponemos dar fechas de entrega realistas,
-   revisar las rutas y transportistas que más se atrasan, y escribirle al cliente apenas un pedido pase la fecha
-   prometida, antes de que se queje.
+1. **Cumplir el plazo y avisar los atrasos.**
+   - Negativas de cada 100: a tiempo `r tasa(a_tiempo)`, tarde
+     `r tasa(entregado & pedidos$A_TIEMPO == "N")`, más de 30 días `r tasa(entregado & dias > 30)`.
+   - Fechas realistas, revisar transportistas que más se atrasan y escribir al cliente apenas pase
+     la fecha prometida.
 
-2. **Darle un trato especial a los pedidos con varios productos o vendedores.** Con un producto,
-   `r tasa(pedidos$N_ITEMS == 1)` de cada 100 pedidos terminan mal; con dos productos,
-   `r tasa(pedidos$N_ITEMS == 2)`; y con dos o más vendedores, `r tasa(pedidos$N_VENDEDORES >= 2)`.
-   El riesgo no viene solo del atraso: **aun llegando a tiempo**, los pedidos de varios productos
-   tienen `r tasa(a_tiempo & pedidos$N_ITEMS > 1)` reseñas negativas de cada 100, contra
-   `r tasa(a_tiempo & pedidos$N_ITEMS == 1)` los de un producto. Lo más probable es que lleguen en
-   varios paquetes y el cliente reciba solo una parte. Proponemos consolidar el envío cuando se
-   pueda, avisarle al cliente que el pedido llega en partes y pedirle la reseña cuando haya recibido
-   todo.
+2. **Trato especial a pedidos con varios productos o vendedores.**
+   - Negativas de cada 100: 1 producto `r tasa(pedidos$N_ITEMS == 1)`, 2 productos
+     `r tasa(pedidos$N_ITEMS == 2)`, 2 o más vendedores `r tasa(pedidos$N_VENDEDORES >= 2)`.
+   - **Aun llegando a tiempo:** `r tasa(a_tiempo & pedidos$N_ITEMS > 1)` (varios productos) vs.
+     `r tasa(a_tiempo & pedidos$N_ITEMS == 1)` (uno solo).
+   - Consolidar envíos, avisar que llega en partes y pedir la reseña cuando llegue todo.
 
-3. **Usar el Random Forest como alerta temprana.** Cada pedido entregado recibe una calificación de
-   riesgo, y los que pasan el umbral se atienden primero: una llamada, un seguimiento o un cupón. Con
-   el umbral elegido, el modelo marca `r num(fila_rf$Alertas_por_100)` de cada 100 pedidos y en ese
-   grupo están `r num(round(fila_rf$Recall * 100))` de cada 100 reseñas negativas. Así el equipo de
-   servicio al cliente se concentra en una parte de los pedidos en lugar de revisarlos todos. Hay que
-   tener en cuenta que el modelo usa los días de entrega, que se conocen cuando el pedido llega, así
-   que la alerta sirve en el tiempo que pasa entre la entrega y la reseña, no al momento de la
-   compra.
-
+3. **Usar el Random Forest como alerta temprana.**
+   - Marca `r num(fila_rf$Alertas_por_100)` de cada 100 pedidos y ahí están
+     `r num(round(fila_rf$Recall * 100))` de cada 100 negativas.
+   - Servicio al cliente atiende primero esos pedidos (llamada, seguimiento o cupón).
+   - Sirve entre la entrega y la reseña, no al momento de la compra.
+   
 ## Traducción al negocio (Karol)
 
-<!-- Qué significan los resultados para Invacom, en palabras sencillas. -->
+- **El problema está en la entrega:** de cada 100 pedidos, `r tasa(a_tiempo)` negativas si llega
+  a tiempo, `r tasa(entregado & pedidos$A_TIEMPO == "N")` si llega tarde y `r tasa(!entregado)`
+  si no llega.
+- **Uso del modelo:** revisar cada día los pedidos que marca el Random Forest
+  (`r num(fila_rf$Alertas_por_100)` de cada 100). Ahí están
+  `r num(round(fila_rf$Recall * 100))` de cada 100 clientes molestos.
+- **Acción:** avisar el atraso, ofrecer un cupón o priorizar el envío antes de que llegue la reseña.
+  Una falsa alarma cuesta poco.
+- **Límite:** sirve después de la entrega, no al momento de la compra.
+
+**Recomendación:** mejorar el cumplimiento de los plazos, es lo que más pesa.
